@@ -16,6 +16,35 @@ The challenge also requires an evaluator covering the full workflow. The supplie
 
 The original user-provided page captures are in [docs/challenge-page-evidence.md](docs/challenge-page-evidence.md). In particular, screenshot 03 says to read the provided CSV and local media, include an evaluation workflow, avoid hardcoded labels or file-specific answers, and avoid a solution that is only deterministic or regex-based code.
 
+## Data and joins
+
+The official inputs are in the pinned starter under dataset/. Read the actual schemas before coding; this table summarizes the file families and their role.
+
+| Input | Role |
+|---|---|
+| marketing_requests.csv | 500 scored request rows with case IDs, decision cutoffs, objectives, constraints, and budgets. |
+| sample_marketing_requests.csv and sample_output.csv | 37 worked request/output examples for regression and format checks, not the full evaluation set. |
+| campaign_briefs/*.md | Shared campaign goals, target, qualifying outcome, business constraints, and timing. |
+| case_scopes.sqlite | Case-specific eligible markets, audiences, channels/placements, and scope limits. |
+| ads.sqlite and media/ | Client and peer ad metadata/copy plus local image/video/carousel assets. |
+| delivery_report.sqlite | Delivery, spend, market/audience/placement, and related identifiers. |
+| outcome_reports.sqlite and secondary_reports.sqlite | Qualifying outcomes and guardrail metrics, definitions, status, date, and measurement windows. |
+| ad_limits.sqlite | Ad-specific dollar, fulfillment, approval, and effective-date limits. |
+| ab_tests.sqlite | Completed comparison design, two arms, and linked delivery records. |
+| video_segment_metrics.sqlite | Timestamped video delivery/engagement observations for relevant creative analysis. |
+
+Use case_id to find case scopes, scope_id to connect scoped delivery evidence, campaign_id to read the shared brief, ad_id to join delivery to the ad catalog, delivery IDs to find outcome/secondary reports, and comparison/arm IDs to find test assignments. Treat actual schema keys as authoritative. Enforce case boundaries on every lookup.
+
+## Output and evaluation contract
+
+The output CSV has exactly one data row for every scored case and this exact header/order:
+
+case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale
+
+Each JSON column is a JSON array of objects. Follow the official JSON field guide for nested keys and exact null/zero behavior. Preserve confirmed, pending, unavailable, partial_window, and projected statuses. A confirmed zero is numeric zero; missing, pending, or unavailable is not silently converted to zero. Generate rows only through code; do not hand-patch output.csv.
+
+The official submission has three separate uploads: code.zip, output.csv, and chat_transcript.zip. code.zip contains runnable code, evaluator, dependency/config instructions, per-case evaluation verdicts, scored agent traces, and the full-run usage/cost report. chat_transcript.zip contains log.txt and agent-trace.zip at its root. The starter instructions govern exclusions, encoding, sizes, names, and local paths. See [docs/problem-statement-summary.md](docs/problem-statement-summary.md) for the fuller paraphrase and [official SUBMISSION.md](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/SUBMISSION.md) for the current exact packaging contract.
+
 ## Independent review: decisions now in force
 
 The reviewer’s report and probe were checked against the pinned official data. The probe was run read-only and matched the 37 sample allocations exactly. This is a useful regression baseline, not proof that its policy works for every scored request.
@@ -64,6 +93,8 @@ Bibliographic notes: Waisman et al. was published online in 2024 and appears in 
 | Path | Purpose |
 |---|---|
 | docs/review-decision.md | Verified review findings, final planning decisions, corrections, and remaining checks. |
+| prompts/README.md and prompts/CONTEXT.md | Stage index and full coding-agent context. |
+| prompts/stage-00 through stage-10 | Executable, bounded prompts for read-only audit, implementation, validation, packaging, and interview readiness. |
 | docs/architecture.md | Current model/code boundaries, evidence policy, allocation approach, security, and evaluation. |
 | docs/decision-log.md | Accepted decisions and the evidence behind them. |
 | docs/problem-statement-summary.md | Detailed paraphrase of the challenge, data joins, output contract, and submission artifacts. |
@@ -95,11 +126,15 @@ The official starter is pinned as a submodule. For a contest submission, create 
 
 The official starter defines the three upload artifacts: code.zip, output.csv, and chat_transcript.zip. It also requires an append-only log.txt and agent-trace.zip. Use the official starter’s AGENTS.md, SUBMISSION.md, and agent_trace_instructions.md for exact paths and contents. Do not manually patch output rows, include data files or secrets in code.zip, or submit without the user’s explicit confirmation.
 
-The official HackerRank Orchestrate event page and help article list the challenge close as 12:30 UTC (18:00 IST) on 13 December 2026, with the AI interview closing at 13:30 UTC (19:00 IST). The challenge-specific live page could not be opened through the research browser; confirm its authenticated countdown directly before scheduling or submitting. At the 21:25 IST verification checkpoint on 12 December, a 16:30 IST submission target left about 19 hours 5 minutes. That window keeps shrinking as planning continues; the earlier 20-hour build plus one-hour buffer plan no longer fits. Protect at least 90 minutes before close for upload and starting the interview.
+The [official HackerRank Orchestrate event page](https://www.hackerrank.com/hackerrank-orchestrate-december26) and [HackerRank help article](https://help.hackerrank.com/articles/3728112689-hackerrank-orchestrate) list the challenge close as 12:30 UTC (18:00 IST) on 13 December 2026, with the AI interview closing at 13:30 UTC (19:00 IST). The challenge-specific live page could not be opened through the research browser; confirm its authenticated countdown directly before scheduling or submitting. At the 21:45 IST verification checkpoint on 12 December, a 16:30 IST submission target on 13 December left about 18 hours 45 minutes. The original 20-hour build plus one-hour buffer plan no longer fits. Protect at least 90 minutes before close for the final run, upload review, and interview start.
 
 ## Current implementation state
 
 This repository contains research, planning, conversation summaries, and an architectural scaffold. It does not contain a working data adapter, allocator, model integration, full evaluator, generated 500-row output, usage report, traces, or submission archives. Do not describe it as a completed agent.
 
-The staged coding-agent prompts will live under prompts/. Stage 00 is a read-only repository and evidence audit. It must not start implementation. Execute later stages one at a time and only after Stage 00 identifies any blockers and the user supplies the next stage prompt.
+The ordered coding-agent prompt suite is available under [prompts/](prompts/README.md). It includes a detailed [context](prompts/CONTEXT.md), a strictly read-only [Stage 00 audit](prompts/stage-00-repository-and-evidence-audit.md), and Stages 01–10 with bounded goals, required source material, procedures, research applications, acceptance criteria, and stop conditions. Execute one stage at a time only after the user supplies its prompt. Stage 10 prepares local artifacts and interview notes but does not upload or final-submit.
+
+
+
+
 
