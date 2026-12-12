@@ -1,5 +1,7 @@
 # HackerRank Orchestrate conversation handoff
 
+> Historical conversation summary. The current post-review authority is in [docs/review-decision.md](../docs/review-decision.md), [docs/architecture.md](../docs/architecture.md), and [docs/decision-log.md](../docs/decision-log.md). Earlier proposals below are preserved as conversation history and must not be treated as active implementation instructions.
+
 **Scope:** HackerRank Orchestrate December 2026 campaign-planning challenge, from initial problem understanding through the repository review handoff request. This is a reconstructed summary of the discussion, not a verbatim chat export.
 
 ## Timeline and decisions
@@ -36,7 +38,7 @@
 
 **User intent:** Go beyond a generic agent plan; consider company practices, failure modes, architecture, model choice, code quality, and useful new ideas.
 
-**Decision:** Propose **Evidence-Constrained Pareto Planning**, an engineering synthesis rather than a published algorithm: (1) compile each request into a typed decision spec; (2) build a source-linked evidence ledger; (3) apply hard feasibility gates; (4) compare feasible ads against goal and guardrail; (5) check whether reasonable uncertainty could flip the decision; (6) leave unsupported spend unallocated and propose a decision-changing test; (7) generate a cited plan; and (8) independently validate it.
+**Historical proposal, now retired:** Evidence-Constrained Pareto Planning was discussed as a possible engineering synthesis. The independent review later found that Pareto filtering and an uncertainty-based allocation gate were not justified by the supplied task. See the current review decision for the active method.
 
 **Technology direction:** Python, SQLite/CSV lookups, typed schemas, direct provider SDK, deterministic validation. Use one primary model initially and select it with a challenge-specific benchmark. Do not add RAG, long-term memory, multi-agent coordination, a heavy framework, or a second model unless an evaluation shows a measurable benefit. MCP is optional integration/upload support, not the decision logic.
 
@@ -64,7 +66,7 @@
 
 **Decision and action:** Add all four screenshots to `docs/challenge-screenshots/` and caption them in `docs/challenge-page-evidence.md`. Include `https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working` and the upstream GitHub link in the README. Add the official starter as a Git submodule at `official-starter/`, pinned to upstream `main` commit `44cc3a7d4938176de59dc28420d9ce95839f380a`, checked on 12 December 2026. Review docs and our scaffold remain clearly separated from upstream files. Cloning Campaign Compass with `--recurse-submodules` retrieves the starter and its dataset/media.
 
-## User-approved direction at handoff
+## Historical user-approved direction at the original handoff
 
 - Use Python for v1.
 - Preserve a simple, bounded agent architecture with deterministic data/metric/constraint logic and an independent evaluator.
@@ -76,8 +78,13 @@
 ## Open issues for the reviewer and next implementation phase
 
 1. Inspect the actual official starter/dataset schemas before locking the evidence model or formulas.
-2. Validate the Pareto and uncertainty/stability approach against sample cases and metric definitions.
+2. The post-review plan retires Pareto and blanket uncertainty gates; preserves the 37-case match only as a regression baseline; and implements explicit scored-case rules supported by the requests and source data.
 3. Choose a provider/model only after the user confirms available API access and a task-specific bake-off.
 4. Implement and evaluate the full 500-case run; this repository does not claim that work is already done.
 5. Capture actual development logs and tool traces in the format required by the contest.
 
+## Independent review update — 12 December 2026
+
+The user supplied an independent review report and baseline probe. The current planning docs distinguish its checked findings from claims that still need live or primary-source confirmation. The probe matched all 37 worked allocations but is not a full scored-case solution; its reported behavior misses signed contribution and incentive calculations in a scored subset. The current design keeps Python, one primary model, read-only direct data tools, deterministic calculations, and an independent evaluator, while retiring Pareto allocation and blanket uncertainty gates. It also records that all 98 supplied comparison IDs have two arms, with 14 arms containing multiple deliveries.
+
+The current source-of-truth order, evidence rules, security boundaries, open checks, and implementation sequence are in the post-review documents and prompts. This historical chat summary is retained to show how the decision changed, not as an instruction to repeat the old proposal.

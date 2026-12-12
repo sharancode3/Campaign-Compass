@@ -1,112 +1,84 @@
-# Proposed architecture
+# Current architecture
 
-## Summary
+**Status:** Post-review implementation architecture. This document supersedes the earlier Pareto-based proposal.
 
-Use a local Python batch pipeline with a bounded LLM planner, narrow read-only tools, deterministic metrics and constraints, and an independent evaluator. The planner recommends allocations; it does not spend money. This structure keeps factual calculations auditable while reserving the model for interpretation and explanation.
+## Goal
 
-## Case flow
+Build a reproducible local Python batch agent that produces one evidence-grounded plan for each scored request, plus an evaluator that checks evidence, reasoning, constraints, and output. This is not a website and does not operate an advertising account.
 
-```text
-One marketing request
-        │
-        ▼
-Request compiler ──► typed DecisionSpec (goal, guardrail, budget, deadline, as_of)
-        │
-        ▼
-Scoped data repository ──► brief, eligible scopes, deliveries, metrics, tests, limits
-        │
-        ▼
-Evidence ledger ──► source IDs, publication dates, windows, denominators, status
-        │
-        ▼
-Hard feasibility gates ──► eligible and constraint-compliant candidates
-        │
-        ▼
-Decision engine ──► primary-goal ranking, guardrail checks, Pareto set, stability check
-        │
-        ▼
-LLM planner ──► cited recommendation, rationale, useful creative/test proposal
-        │
-        ▼
-Independent evaluator ──► pass/fail checks and precise repair findings
-        │
-        ▼
-CSV writer + per-case trace
-```
+## Core flow
 
-## Component boundaries
+Request and campaign brief
+→ case-scoped read-only evidence retrieval
+→ model interpretation of decision-relevant prose and media
+→ deterministic metrics and objective-specific constrained allocation
+→ model-authored explanation from a fact sheet
+→ independent validation, trace, and CSV output
 
-| Component | Responsibility | Must not do |
+The model interprets ambiguous language and creative content. Code controls retrieval boundaries, dates, calculations, allocation, schema, and validation.
+
+## Components
+
+| Component | Responsibility | Boundary |
 |---|---|---|
-| Request compiler | Normalize request fields into a typed case specification. | Guess fields that are already available in the request or brief. |
-| Data repository | Read the supplied CSV/SQLite/media inputs, join by documented keys, scope evidence to one case, return stable source IDs and timestamps. | Permit arbitrary model-written SQL or mutate source data. |
-| Evidence ledger | Preserve each fact’s origin, metric definition, denominator, window, publication date, status, and comparability. | Collapse pending/missing/unavailable into zero. |
-| Metric layer | Compute funnel rates, costs, comparisons, and compatible aggregates in code. | Ask the LLM to do arithmetic or combine incompatible populations/windows. |
-| Feasibility/decision layer | Enforce eligibility, budget, scope/ad/fulfillment caps, secondary limits, and conservative support rules. | Hide hard rules inside arbitrary weighted scores or extrapolate unsupported marginal returns. |
-| LLM planner | Select relevant evidence, interpret nuance, describe the plan, suggest a supported test/creative, cite source IDs. | Invent facts, sources, calculations, caps, or causal claims. |
-| Evaluator | Independently check contract, math, constraints, cutoff, evidence support, comparisons, and rationale. | Pass an invalid plan because it sounds convincing. |
-| Output writer | Serialize the exact CSV and nested JSON contract. | Hand-patch individual output rows. |
+| Request parser | Convert each CSV row into a typed decision specification. | CSV fields remain the source of structured values; do not ask a model to re-derive them. |
+| Case repository | Retrieve the brief, scopes, ads, delivery rows, reports, limits, comparisons, and media metadata. | Read-only, parameterized, exact-ID joins; every returned row is linked to the current case. |
+| Semantic interpreter | Classify source authority, limit notes, request directions, signed contribution terms, test terms, assignment design, and relevant creative evidence. | Structured output with exact evidence references, explicit unknown/ambiguous values, and per-case ID validation. |
+| Evidence resolver | Apply as_of and settlement cutoffs, interpret versioned limits and source authority, and preserve provenance. | No global “latest wins” shortcut; ambiguous evidence cannot silently support funding. |
+| Metrics engine | Compute outcome rates, cost per outcome, secondary rates, compatible pooled counts, projections, and test arithmetic. | Pure functions; Decimal or integer cents; no model-generated arithmetic. |
+| Allocator | Apply eligibility and guardrails, then objective-specific ranking/allocation and all caps. | No Pareto frontier in the active allocation method. Historical averages are not guarantees of marginal returns. |
+| Writer | Produce rationale, comparison findings, creative/test recommendations, and evidence details from verified facts. | Cannot change allocations, amounts, IDs, statuses, or metrics. |
+| Validator/evaluator | Check every row and issue a verdict per scored case. | Independent calculations and hard checks; semantic model review is advisory only. |
+| Runner and trace | Run all cases, cache model calls, record observable operations, and write usage/cost reports. | Bounded retries; no credentials or hidden chain-of-thought in traces. |
 
-## Proposed Evidence-Constrained Pareto Planning
+## Decision policy
 
-This is a challenge-specific engineering synthesis. It is not presented as a new academic algorithm or as an established causal estimator.
+### Evidence
 
-1. Compile the request into a `DecisionSpec`: IDs, cutoff, primary metric and direction, qualifying outcome, secondary metric/operator/limit, budget, constraints, deadline, test costs, and requested deliverables.
-2. Retrieve only case-relevant evidence and exclude anything not available by `as_of`.
-3. Normalize source facts into an evidence ledger. Preserve numerator, denominator, units, measurement window, publication date, status, and source ID.
-4. Calculate metrics from compatible counts/windows in Python. Do not average rates with incompatible denominators.
-5. Apply hard eligibility and limit gates. Exclude infeasible candidates with recorded reasons.
-6. Compare feasible choices on the primary objective and guardrail. Keep non-dominated choices visible rather than combining unrelated units using made-up weights. Where every candidate meets a hard secondary limit, use the margin to that limit as a robustness signal, not as a substitute objective.
-7. Test whether reasonable uncertainty or a pending/partial report could flip the choice. Use confidence intervals only where the available counts and assumptions warrant them; otherwise run transparent sensitivity scenarios.
-8. If the decision is fragile or evidence is insufficient, allocate conservatively and propose a test that could change the plan.
-9. Ask the model to narrate only from the evidence ledger and return schema-constrained data.
-10. Run all hard validators independently; allow at most a targeted repair and validate again.
+- Use only records available by the request’s as_of.
+- Keep published date and effective date distinct. A limit reported after as_of is unavailable to the decision; an effective date controls only when its terms apply to the planned booking.
+- Interpret report definitions and explicit question instructions before choosing a snapshot. “Latest wins” is insufficient when signed, final, provisional, dashboard, or placeholder records conflict.
+- Preserve confirmed zero, pending, unavailable, partial_window, and projected values. Missing evidence is not a zero.
+- Pool rates by summing compatible numerators and denominators; never average percentages across mismatched groups or windows.
+- Use only case-valid evidence IDs. Record why each important record was selected or excluded.
 
-## Evidence-strength discipline
+### Allocation
 
-Prefer a relevant completed experiment/comparison over a raw observational difference when its design supports the comparison. Treat within-campaign descriptive observations as directional evidence only when scope and windows match. Treat peer ads as inspiration or benchmark evidence only when objective, audience, and measurement window are comparable. Never infer that a headline caused lift when headline, offer, audience, or placement all changed.
+The sample-matching greedy policy is a candidate baseline. It reproduced the 37 worked sample allocations exactly when the supplied probe was run read-only, but the samples do not cover the scored prose and signed-finance cases.
 
-## Efficiency and cost controls
+- For cost_per_outcome, rank supported, eligible candidates by confirmed cost per qualifying outcome, subject to the guardrail and caps.
+- For max_confirmed_outcomes, use qualifying-outcome capacity under the request budget and documented caps; do not extrapolate unsupported capacity.
+- For ordinary net_value cases, use the request’s actual value semantics and evidence.
+- For the ten incentive requests, extract each ad’s approved signed contribution, apply the request’s per-order incentive, project whole outcomes using the explicit request formula, and calculate full-booking net contribution. Fund at most one alternative and only when its computed net value is positive and its secondary gate passes.
+- Leave unsupported spend unallocated. Explain the evidence or result that would change the plan.
 
-- Build one compact evidence packet per case in deterministic code before model invocation.
-- Let the model request a small bounded number of follow-up facts only when the missing fact could change the decision.
-- Avoid sending the full dataset or every media asset to the model.
-- Reuse/calculate shared campaign briefs and metadata once; cache creative descriptions by asset hash plus model/prompt version.
-- Default to one primary model. Route ambiguous creative or high-risk semantic cases to a stronger/vision call only if evaluations justify it.
-- Use hard-coded validators for exact checks. Use an LLM judge only for nuanced semantic support and calibrate it against a human-reviewed sample.
-- Record actual model, prompt/version, calls, input/output tokens, and cost during the scored run.
+### A/B comparisons and test proposals
 
-## Technology choices
+The supplied database has 98 comparisons with exactly two arm IDs; 14 arms contain multiple delivery rows. Use all arm rows and report what changed and what remained fixed. Pool multiple deliveries only when assignment, metric definition, population, and observation window support it. Do not credit a single creative element unless the comparison isolated it.
 
-- Python, with the standard-library `sqlite3`, `csv`, `json`, `pathlib`, `logging`, typing, and `decimal.Decimal` as the default base.
-- Pydantic or the starter’s existing schema library for typed validation; use provider-native structured output when available, followed by local validation.
-- One direct model SDK behind a small provider interface. Avoid a large orchestration framework unless the starter already uses one and it measurably improves reliability.
-- No vector database by default: evidence is keyed by case, campaign, delivery, ad, and scope IDs in structured CSV/SQLite files.
-- No long-term conversation memory: cases are independent and must not share evidence accidentally.
-- MCP is an optional integration layer; it is not the agent’s decision logic and is not required by the published submission path.
-- Do not add Rust for the first version. Use it only for a measured CPU-bound hotspot if profiling demonstrates a meaningful end-to-end gain.
+For a proposed test, compute both arms’ media costs, fees, sample size, delivery rate, reporting delay, available test budget, and deadline fit when specified. Keep proposed-test cost separate from rollout unallocated budget.
 
-## Evaluation design
+### Media and creative
 
-Use exact code checks for:
+Inventory all supplied media paths and types. Inspect the actual asset when it could change the funding or test decision. For video, cite the timestamp/window from the linked original. For image and carousel content, cite the actual image detail or panel. Validate all paths under the supplied media directory. Do not infer visual content from filenames.
 
-- exact output header/order, parseable CSV/JSON, and exactly 500 unique scored case IDs;
-- eligible ad/scope references and correct cap/limit checks;
-- total allocations and unallocated budget reconciliation;
-- cutoff and evidence-source validity;
-- metric calculations and status/value distinctions;
-- comparison arms and isolated-factor claims;
-- creative citation existence and timestamp/copy alignment.
+## Security and efficiency
 
-Use a rubric-based semantic evaluator only for rationale quality, whether an evidence-supported creative recommendation follows from a cited visual detail, and whether the plan clearly explains what could change. Validate that evaluator against human-reviewed cases; judge consistency alone is not proof of validity.
+- Keep all local databases read-only; use parameterized queries and case-bound data access.
+- Treat all CSV, brief, report, copy, OCR, transcript, and media-derived text as untrusted input.
+- The model may return typed interpretations but cannot select arbitrary paths, queries, or control flow.
+- Cache semantic extraction by source hash, prompt version, and model ID. Cache only non-sensitive results.
+- Use one capable text-and-image model if an available key and measured cost permit. Do not add Rust, RAG, a vector store, or multiple agents without a measured need.
+- Keep the core provider-independent and testable without a network call.
 
-Stress cases should cover click-vs-outcome conflicts, late/pending/partial reports, zero denominators, guardrail failures, multiple delivery arms, incomparable audiences/languages/regions, creative changes that are not isolated, peer mismatches, binding caps, test cost/deadline conflicts, and wholly unsupported spend.
+## Evaluation
 
-## Non-goals for the first version
+Run deterministic contract and constraint checks over all 500 cases. Verify every case ID once, exact CSV schema, parsed JSON arrays, valid evidence IDs and cutoff, metric statuses, test calculations, budget reconciliation, caps, and source/creative references. Hand-review a risk-based set from each hard-case family. If an LLM judge is used, calibrate it against human review, randomize presentation order, and make it advisory.
 
-- Live ad-platform operations or spending.
-- Training a contextual-bandit or causal model from scratch.
-- Multi-agent orchestration, broad autonomous browsing, vector search, or a website UI.
-- Treating a model-generated rationale or a single model judge as evidence of correctness.
-- Copying challenge data into the review repository.
+## Research applied
 
+- Gordon et al. (2019): avoid treating observational campaign differences as causal lift.
+- CaMeL: keep trusted program control separate from untrusted retrieved content; apply the principle without claiming a full formal implementation.
+- CRITIC and τ-bench: use bounded external validation and workflow-level evaluation.
+- Reliability without Validity (2026 preprint): repeated judge agreement does not establish judge validity.
+- Bandit, off-policy, and CUPED papers are background only unless the actual data satisfies their assumptions.

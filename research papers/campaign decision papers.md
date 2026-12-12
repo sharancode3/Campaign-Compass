@@ -49,7 +49,7 @@ Research checked: 12 December 2026. These papers are selected because the challe
 
 **Limit.** The theory assumes an online sequence of decisions and feedback. The contest is a static batch. Borrow the separation of reward from resources, not the algorithm’s online learning loop or guarantees.
 
-### 4. Online Causal Inference for Advertising in Real-Time Bidding Auctions — Waisman, Nair, and Carrion, Marketing Science 2023
+### 4. Online Causal Inference for Advertising in Real-Time Bidding Auctions — Waisman, Nair, and Carrion, Marketing Science 44(1), 176–195 (2025; published online 2024)
 
 [Marketing Science article](https://pubsonline.informs.org/doi/10.1287/mksc.2022.0406)
 
@@ -73,9 +73,9 @@ Research checked: 12 December 2026. These papers are selected because the challe
 
 **Limit.** Do not treat any two markets in the data as an experiment simply because they have different spend or results.
 
-### 6. Unbiased Offline Evaluation of Contextual-bandit-based News Article Recommendation Algorithms — Li et al., 2011 (SIGIR)
+### 6. Unbiased Offline Evaluation of Contextual-bandit-based News Article Recommendation Algorithms — Li et al., WSDM 2011
 
-[arXiv paper](https://arxiv.org/abs/1003.5956) · [SIGIR citation and publication details](https://dblp.org/rec/conf/sigir/LiCLW11.html)
+[arXiv paper](https://arxiv.org/abs/1003.5956) · [WSDM 2011 citation and publication details](https://dblp.org/rec/conf/wsdm/LiCLW11.html)
 
 **Core idea.** The replay method evaluates a contextual-bandit policy using logged data and a randomized logging policy, addressing the partial-feedback problem without building a simulator.
 
@@ -96,6 +96,18 @@ Research checked: 12 December 2026. These papers are selected because the challe
 **Use here.** When describing a completed comparison, state whether the outcome is settled or partial/pending, and avoid presenting small noisy differences as decisive. If the client asks for a future test, mention the required delivery/reporting time and a decision threshold.
 
 **Limit.** CUPED requires suitable pre-experiment measurements linked to experimental units. Do not invent CUPED-adjusted values from aggregated reports that lack those data.
+
+### 8. A Comparison of Approaches to Advertising Measurement: Evidence from Big Field Experiments at Facebook — Gordon, Zettelmeyer, Bhargava, and Chapsky, Marketing Science 2019
+
+[INFORMS article](https://pubsonline.informs.org/doi/10.1287/mksc.2018.1135) · [Author’s paper page](https://brgordon1.github.io/publication/2019-comparison-advertising-measurement)
+
+**Core idea.** Compare observational measurement approaches with randomized advertising field experiments. The authors find that commonly used observational methods based on data often available to advertisers can fail to recover experimental treatment effects.
+
+**Useful lesson.** A higher observed outcome does not by itself establish that advertising caused the difference. Selective exposure and other confounding can make observational estimates misleading.
+
+**Use here.** Keep historical metrics descriptive unless the record identifies a valid experiment or comparison design. Prefer comparable, completed tests for causal language; describe the limits of the design and avoid unsupported incremental-lift claims.
+
+**Limit.** The paper does not say that all observational evidence is useless and does not supply an estimator for this challenge. It supports cautious claims, not automatic rejection of every historical report.
 
 ## What the papers mean for the challenge’s reasoning
 
@@ -130,10 +142,10 @@ The research suggests a principled allocator, but the contest does not require a
 1. Build candidate `(ad_variant_id, scope_id)` options from eligible, cutoff-valid evidence.
 2. Compute primary/secondary metrics and evidence coverage in code.
 3. Mark hard violations and non-comparable evidence; exclude invalid options.
-4. Score remaining options with an explicit, auditable rule tied to the primary metric; use a conservative uncertainty/coverage penalty rather than overconfident extrapolation.
+4. Use the sample-compatible objective ranking and cap-filling rule as a regression baseline only. Do not add a blanket uncertainty penalty. Implement separate request-specific logic where signed terms or explicit formulas change the objective, and leave spending unsupported by the evidence unallocated.
 5. Allocate only up to documented caps and the request budget; preserve unallocated budget when evidence is insufficient.
 6. Have the LLM explain the result, propose an evidence-changing test where useful, and cite the facts.
 7. Independently verify the result with the evaluator.
 
-Do not add a learned contextual bandit, Bayesian hierarchical model, or complex causal estimator unless the actual data columns and a sample-run ablation show a measurable advantage. With a 22-hour build window, validated rules plus a constrained optimizer and an evidence-grounded LLM are lower risk and easier to audit.
+Do not add a learned contextual bandit, Bayesian hierarchical model, or complex causal estimator unless the actual data columns and a sample-run ablation show a measurable advantage. Recheck the official challenge clock before setting the schedule; a simple, validated hybrid is lower risk and easier to audit.
 

@@ -1,29 +1,33 @@
 # Research index
 
-This folder contains annotated research selected to guide the Campaign Compass design. It includes seven campaign/measurement papers and seven agent/evaluation papers. Papers are organized by the concept they inform; they are not a recipe to copy algorithms without checking their assumptions against this challenge’s data.
+This folder contains annotated research selected to guide Campaign Compass. Eight campaign and measurement papers and seven agent and evaluation papers are available as background. The independent review added a measurement paper and changed the active engineering plan. Papers are references for assumptions and failure modes; they are not instructions to copy algorithms without checking the challenge data.
 
 ## Folder contents
 
-- [`campaign decision papers.md`](campaign%20decision%20papers.md): advertising budget allocation, resource constraints, causal inference, controlled geo tests, offline policy evaluation, and experiment measurement.
-- [`agent papers.md`](agent%20papers.md): tool use, bounded reasoning/action loops, external verification, agent benchmarks, recent evaluation surveys, and judge reliability.
-- [`coding-agent brief.md`](coding-agent%20brief.md): engineering synthesis, architecture, model-selection plan, technology choices, evaluation design, code-quality rules, and time plan.
+- [Campaign decision papers](campaign%20decision%20papers.md): advertising allocation, causal measurement, geo experiments, offline evaluation, experiment sensitivity, and observational measurement limits.
+- [Agent papers](agent%20papers.md): tool use, bounded workflows, external verification, task evaluation, and judge reliability.
+- [Coding-agent brief](coding-agent%20brief.md): current engineering boundary, model and code roles, safety rules, evaluation and stage execution order.
 
-## Central findings
+## Current research conclusions
 
-1. The campaign papers describe valuable ideas in context-aware allocation and experiments. Many assume an online feedback loop or specific randomized/propensity data. The contest is a batch of offline decisions, so use context/constraints/uncertainty concepts without claiming online learning or causal guarantees that the supplied fields do not support.
-2. The agent papers favor narrow tools, explicit workflow state, external verification, and task-specific evaluation. A large autonomous or multi-agent architecture is not justified without evidence that it improves this workload.
-3. Use deterministic code for exact numerical and policy rules. A model judge may support semantic review but cannot be the authority for budgets, dates, eligibility, or source validity.
-4. The proposed **Evidence-Constrained Pareto Planning** method is a design synthesis for this project: source-linked evidence ledger, hard feasibility gates, Pareto comparison, decision-stability check, and a grounded recommendation/test. It is not presented as an academic result.
+1. Treat the task as an offline batch of 500 decisions. Online bandits, off-policy estimators, and CUPED do not apply unless the exact assignment, logging-propensity, unit-level, and pre-period data assumptions are verified.
+2. Use the 37/37 sample-allocation match as a regression baseline only. It does not cover all scored cases, including signed per-ad contribution and per-order incentive rules.
+3. Keep numerical and policy calculations deterministic and auditable. Use a model to interpret unstructured evidence and explain a computed plan, with source references and explicit unknowns.
+4. Do not use Evidence-Constrained Pareto Planning or an uncertainty penalty as the active allocation method. The simple rank-and-fill rule reproduces worked plans, but still needs separate, evidence-backed logic for the scored hard-case families.
+5. Gordon et al. (2019) warns that commonly used observational approaches may fail to recover experimental advertising effects. This limits causal claims; it does not make valid descriptive evidence useless.
+6. Apply CaMeL’s principle that untrusted retrieved text must not control trusted program flow. This is a design principle, not a claim that the full CaMeL system is implemented.
+7. A model judge is optional and advisory. Agreement on repeated runs does not establish validity; calibrate against human review and check order and presentation bias.
 
 ## Recommended reading order
 
-1. Start with contextual/combinatorial advertising allocation and constrained-bandit papers.
-2. Read causal advertising/geo experiment papers before designing A/B or market comparisons.
-3. Read ReAct, then τ-bench, AgentBench, and recent agent-evaluation research to design the tool loop and evaluator.
-4. Read the coding-agent brief for the stage-by-stage implementation mapping.
+1. Read the challenge source and official output guide before implementing any method.
+2. Read constrained allocation, then Gordon et al. and the causal and geo experiment papers to understand both decision constraints and evidence limits.
+3. Read agent tool-use and evaluation papers before defining a bounded model workflow and evaluator.
+4. Read the coding-agent brief and current prompts before implementation. Follow one stage at a time.
 
 ## Primary challenge sources
 
+- [Official challenge](https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working)
 - [Official problem statement](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/problem_statement.md)
 - [Official starter repository README](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/README.md)
 - [Official JSON field guide](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/dataset/output_json.md)
