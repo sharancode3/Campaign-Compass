@@ -19,6 +19,18 @@ The task is not “choose the ad with the most clicks.” The client may care ab
 
 The complete canonical wording is available in the [official problem statement](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/problem_statement.md) and on the [HackerRank challenge page](https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working). This README is a detailed paraphrase and reviewer guide, not a reproduction of the entire statement.
 
+### Screenshots and official source repository
+
+The four user-provided challenge-page screenshots are preserved in [`docs/challenge-page-evidence.md`](docs/challenge-page-evidence.md), with captions and their capture-date limitation. They document the overview, agent/evaluator requirements, input requirements, and submission/interview section.
+
+The complete [HackerRank starter repository](https://github.com/interviewstreet/hackerrank-orchestrate-december26) is included as the `official-starter/` Git submodule, pinned to upstream commit `44cc3a7d4938176de59dc28420d9ce95839f380a` (the upstream `main` head checked on 12 December 2026). It contains the original starter, instructions, dataset, and media. Clone this repository with submodules enabled:
+
+```bash
+git clone --recurse-submodules https://github.com/sharancode3/Campaign-Compass.git
+```
+
+For an existing clone, run `git submodule update --init --recursive`. The submodule preserves the official source and identifies the exact upstream revision used for this handoff. The review notes and scaffold in this repository are separate from the official starter.
+
 ## 2. What evidence the agent must use
 
 The official starter provides CSV, SQLite, campaign brief, and media inputs. The agent must inspect the starter’s actual schemas and JSON field guide before implementing calculations or locking its domain types.
@@ -172,6 +184,9 @@ More detailed rationale and unresolved assumptions are in `docs/decision-log.md`
 | `docs/problem-statement-summary.md` | Detailed challenge paraphrase, joins, evidence rules, output contract, scoring implications, and package requirements. |
 | `docs/architecture.md` | Case-flow diagram, component boundaries, ECPP steps, efficiency controls, and evaluation design. |
 | `docs/decision-log.md` | Accepted choices, assumptions, and questions still requiring schema or reviewer confirmation. |
+| `docs/challenge-page-evidence.md` and `docs/challenge-screenshots/` | Four supplied challenge-page screenshots with captions and source link. |
+| `official-starter/` | Pinned submodule containing the official HackerRank starter repository and dataset. |
+| `.gitmodules` | Declares the official starter submodule source. |
 | `research papers/README.md` | Research reading order and cross-paper synthesis. |
 | `research papers/campaign decision papers.md` | Seven allocation/causality/experiment papers with use cases and limitations. |
 | `research papers/agent papers.md` | Seven agent/tool/evaluation papers with application guidance and limitations. |
@@ -189,7 +204,9 @@ More detailed rationale and unresolved assumptions are in `docs/decision-log.md`
 
 **Present:** challenge summary, annotated research, rationale linking papers to design, decision log, reviewer questions, conversation handoff, repository map, and a deliberately small Python interface scaffold.
 
-**Not present:** a copy of the official starter or its dataset, finalized schema contracts, data loaders/joins, metric implementation, allocation algorithm, model/provider/API selection, vision integration, complete evaluator, unit/regression tests, 500-row `output.csv`, evaluation and usage reports, or the required submission archives. The official starter’s `code/main.py` is currently a blank file, so this repository does not present the placeholder as if it were a working starter solution.
+**Available as a pinned source:** the complete official starter, instructions, dataset, and media are linked at `official-starter/`. A normal clone must initialize submodules before those files appear locally. The official starter’s `code/main.py` is currently blank.
+
+**Not yet implemented in our solution:** finalized schema contracts, data loaders/joins, metric implementation, allocation algorithm, model/provider/API selection, vision integration, complete evaluator, unit/regression tests, 500-row `output.csv`, evaluation and usage reports, and the required submission archives. The root `code/` directory is still an architectural scaffold, not the contest solution.
 
 No benchmark, score, run, model cost, or contest success is claimed. A reviewer should treat the code as architectural scaffolding. When implementation starts, use the official [starter repository](https://github.com/interviewstreet/hackerrank-orchestrate-december26) as the source of truth, preserve its inputs/templates, follow its `AGENTS.md` instructions, inspect the SQLite schemas and JSON field guide, then update these conceptual types from actual data.
 
@@ -222,6 +239,7 @@ Please challenge the plan rather than assume it is correct:
 - [HackerRank challenge](https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working)
 - [Official problem statement](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/problem_statement.md)
 - [Official starter repository and README](https://github.com/interviewstreet/hackerrank-orchestrate-december26)
+- [Pinned upstream starter revision](https://github.com/interviewstreet/hackerrank-orchestrate-december26/tree/44cc3a7d4938176de59dc28420d9ce95839f380a)
 - [Official JSON output guide](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/dataset/output_json.md)
 - [Official submission guide](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/SUBMISSION.md)
 - [Official transcript instructions](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/AGENTS.md)

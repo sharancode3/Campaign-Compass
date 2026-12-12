@@ -58,6 +58,12 @@
 
 **Actions:** The chat was moved into the local **Hackerrank Orchestrator** project. The new public repository `sharancode3/Campaign-Compass` was checked and found empty, with push permission available for the authenticated GitHub user `sharancode3`. The review repository is being initialized with this handoff, annotated research, a problem summary, a decision log, and explicit scaffold code. The official HackerRank starter remains the canonical implementation/data source.
 
+### 9. Official page captures and starter inclusion
+
+**User intent:** Preserve the supplied screenshots of the live HackerRank challenge page and make the official starter codebase available alongside the review material, with clear links to the challenge and starter site.
+
+**Decision and action:** Add all four screenshots to `docs/challenge-screenshots/` and caption them in `docs/challenge-page-evidence.md`. Include `https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working` and the upstream GitHub link in the README. Add the official starter as a Git submodule at `official-starter/`, pinned to upstream `main` commit `44cc3a7d4938176de59dc28420d9ce95839f380a`, checked on 12 December 2026. Review docs and our scaffold remain clearly separated from upstream files. Cloning Campaign Compass with `--recurse-submodules` retrieves the starter and its dataset/media.
+
 ## User-approved direction at handoff
 
 - Use Python for v1.
@@ -65,6 +71,7 @@
 - Use the research to guide architecture and evaluation, but avoid unnecessary algorithms or integrations.
 - Name the project/agent “Campaign Compass” if useful; naming is optional.
 - Prepare this repository for read-only independent review before full implementation.
+- Preserve the supplied challenge-page screenshots and include the official starter as a pinned submodule.
 
 ## Open issues for the reviewer and next implementation phase
 

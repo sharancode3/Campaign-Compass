@@ -1,6 +1,6 @@
 # Challenge summary: Are the Campaigns Working?
 
-This document is a detailed paraphrase for review. The [official problem statement](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/problem_statement.md) is the canonical source and should be checked before implementation. The statement is not reproduced in full here.
+This document is a detailed paraphrase for review. The [official problem statement](https://github.com/interviewstreet/hackerrank-orchestrate-december26/blob/main/problem_statement.md) and [live challenge page](https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working) are canonical and should be checked before implementation. The statement is not reproduced in full here. Four user-provided captures of the challenge page are indexed in [`challenge-page-evidence.md`](challenge-page-evidence.md). The full upstream starter, including its source instructions and input data, is available in the repository’s pinned `official-starter/` submodule.
 
 ## Objective
 
