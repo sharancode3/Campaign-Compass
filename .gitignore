@@ -1,0 +1,26 @@
+# Secrets and local environment configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Challenge transcripts, traces, caches, and submission archives (keep out of VCS)
+log.txt
+agent-trace/
+agent-trace.zip
+chat_transcript.zip
+code.zip
+output.csv
+submission-stage/
+.cache/
+*.log
