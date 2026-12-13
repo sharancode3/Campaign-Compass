@@ -1,0 +1,7 @@
+{
+  "provider": "openai",
+  "model_name": "replace-with-model-name",
+  "dataset_dir": "dataset",
+  "input_csv": "dataset/marketing_requests.csv",
+  "output_csv": "output.csv"
+}

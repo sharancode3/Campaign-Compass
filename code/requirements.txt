@@ -1,0 +1,6 @@
+# Python 3.10.11+ core runs end-to-end with standard library only.
+# Optional pinned runtime packages verified in the development environment:
+Pillow==12.2.0
+av==17.1.0
+opencv-python-headless==5.0.0.93
+openai==3.31.0

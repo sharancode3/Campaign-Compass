@@ -1,15 +1,11 @@
-# Local challenge inputs; obtain them from the official HackerRank starter.
-dataset/
-media/
-
-# Secrets and local configuration.
+# Secrets and local environment configuration
 .env
 .env.*
 !.env.example
 *.pem
 *.key
 
-# Python environments and caches.
+# Python environments and caches
 .venv/
 venv/
 __pycache__/
@@ -18,11 +14,13 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Local run products and sensitive traces.
-output.csv
-code.zip
-chat_transcript.zip
+# Challenge transcripts, traces, caches, and submission archives (keep out of VCS)
+log.txt
 agent-trace/
-evaluation/run-artifacts/
+agent-trace.zip
+chat_transcript.zip
+code.zip
+output.csv
+submission-stage/
+.cache/
 *.log
-
