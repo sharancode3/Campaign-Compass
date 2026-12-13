@@ -37,16 +37,29 @@ From `<repo_root>` (where `dataset/` and extracted `code/` reside side by side):
 python3 code/main.py --validate-config
 python3 code/main.py --audit-data
 
-# 2. Reproduce output.csv and scored traces in deterministic offline mode (no API keys required)
-python3 code/main.py --allow-offline-fallback --output output.csv --trace-output code/evaluation/scored_traces.jsonl
-
-#    (Or run with live OpenAI credentials configured via environment or .env:)
-#    CAMPAIGN_COMPASS_PROVIDER=openai CAMPAIGN_COMPASS_MODEL=gpt-4.1-mini OPENAI_API_KEY=... python3 code/main.py --output output.csv --trace-output code/evaluation/scored_traces.jsonl
+# 2A. Reproduce live with local Ollama (free local endpoint via OpenAI-compatible localhost server)
+#     # Check available local models first: `ollama list`
+#     # Set in `<repo_root>/.env` or shell (verified split text + vision setup):
+#     #   CAMPAIGN_COMPASS_PROVIDER=openai
+#     #   CAMPAIGN_COMPASS_MODEL=qwen3:4b-instruct-2507-q4_K_M
+#     #   CAMPAIGN_COMPASS_VISION_MODEL=gemma3:4b
+#     #   OPENAI_API_KEY=ollama
+#     #   OPENAI_BASE_URL=http://localhost:11434/v1
+#     python3 code/main.py --check-model
+#     python3 code/main.py --representative --allow-offline-fallback --trace-output .cache/traces/rep_live_trace.jsonl
+#     python3 code/main.py --input dataset/marketing_requests.csv --output output.csv --allow-offline-fallback --trace-output code/evaluation/scored_traces.jsonl --usage-report code/evaluation/usage_report.md
+#
+# 2B. Or run with hosted OpenAI credentials configured via shell env or `<repo_root>/.env`:
+#     CAMPAIGN_COMPASS_PROVIDER=openai CAMPAIGN_COMPASS_MODEL=<active-openai-model-id> OPENAI_API_KEY=... python3 code/main.py --check-model
+#     CAMPAIGN_COMPASS_PROVIDER=openai CAMPAIGN_COMPASS_MODEL=<active-openai-model-id> OPENAI_API_KEY=... python3 code/main.py --output output.csv --trace-output code/evaluation/scored_traces.jsonl --usage-report code/evaluation/usage_report.md
+#
+# 2C. Or run offline deterministic fallback mode without any local server or API keys:
+python3 code/main.py --allow-offline-fallback --output output.csv --trace-output code/evaluation/scored_traces.jsonl --usage-report code/evaluation/usage_report.md
 
 # 3. Run the independent Stage 09/10 evaluator and generate evaluation.md
 python3 code/evaluation/main.py --output output.csv --trace-jsonl code/evaluation/scored_traces.jsonl --report-md code/evaluation/evaluation.md
 
-# 4. Run full automated unit, evaluator & security test suite (75 tests)
+# 4. Run full automated unit, evaluator & security test suite (84 tests)
 python3 -m unittest discover -s code/tests -v
 ```
 
@@ -54,5 +67,7 @@ If `code.zip` is extracted into an arbitrary folder alongside an external `datas
 
 ## Configuration, Model Costs & Reproducibility / Nondeterminism
 - Configuration templates: `code/.env.example` and `code/config.example.json` (placeholders only; never store keys in files).
-- **Release Run Execution & Cost (`evaluation/usage_report.md`):** No live LLM provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`) were configured in the build/release environment. The release `output.csv` was generated reproducibly using deterministic rule extraction, `UnconfiguredVisionTransport`, and `DeterministicFactSheetRenderer` (`0` live external API calls, `0` input/output tokens, `$0.0000` live spend, `500` deterministic fallback narratives, `125` media-gated requests explicitly flagged without fabricated visual observations).
-- **Reproducibility & Nondeterminism:** Under the released deterministic configuration (`--allow-offline-fallback`), independent clean runs are byte-for-byte identical (identical SHA-256). If optional live LLM extraction, vision, or narrative models are enabled via environment keys, phrasing in `rationale` and visual descriptions may vary across model calls (`temperature=0`), while deterministic code locks all IDs, cutoffs, metric arithmetic, caps, and allocation dollars (`VerifiedFactSheet` + validator boundary).
+- **Provider, Ollama & `.env` Loading Behavior:** `load_config()` automatically reads non-placeholder entries from `<repo_root>/.env` using `os.environ.setdefault` (existing shell variables take precedence; `replace-with-*` values are ignored; set `CAMPAIGN_COMPASS_DISABLE_DOTENV=1` to isolate tests). The implemented transport uses the `openai` SDK (`OPENAI_API_KEY` + optional `OPENAI_BASE_URL`), supporting both hosted OpenAI and local OpenAI-compatible servers such as Ollama (`http://localhost:11434/v1` with `OPENAI_API_KEY=ollama`). Configuring unimplemented provider names (`anthropic`, `gemini`, `openrouter`, etc.) fails closed. Local localhost endpoints report `ollama_openai_compatible` and `$0.0000` (`local_endpoint_zero_cost`) in traces/usage reports. Verify any chosen model before running all 500 cases via `--check-model`.
+- **Evaluator Scope Note:** An independent `PASS` in `evaluation/evaluation.md` means the output row passed structural, provenance, cutoff, cap, secondary-limit, recomputed-metric, comparison, and media-reference constraint checks; when live model credentials are unset, the advisory model judge stays disabled rather than scoring semantic quality.
+- **Research Traceability:** See [`RESEARCH_REFERENCES.md`](./RESEARCH_REFERENCES.md) for the exact mapping from agent/measurement literature to implemented modules and explicitly deferred estimators.
+- **Scored Production Run Execution & Cost (`evaluation/usage_report.md` / `evaluation/evaluation.md`):** Executed live via local `ollama_openai_compatible` (`http://localhost:11434/v1`) with `CAMPAIGN_COMPASS_MODEL=qwen3:4b-instruct-2507-q4_K_M` (semantic extraction + narrative) and `CAMPAIGN_COMPASS_VISION_MODEL=gemma3:4b` (selective image/video-frame inspection) in `45,339.511s`: `500/500` requests processed (`378` fully live `output_validated` with `0` fallbacks, `122` `degraded_fallback` safely reverting unparseable/timed-out model payloads to deterministic code without violating budgets or IDs), `909` live external API calls (`479/500` live narratives, `257/361` live semantic extractions [`314` calls + `2` cache hits, `104` fallbacks], `125/125` live `gemma3:4b` vision-capable requests [`116` calls + `297` cache hits, `0` vision fallbacks, `226` inspected frames]), `1,559,294` input + `567,336` output = `2,126,630` total tokens (`4,253.26` avg tokens/request), `$0.0000` local API billing, and **`500 PASS / 0 FAIL / 0 WARN`** (`0` structural errors) in `evaluation/evaluation.md`. Using a hosted OpenAI API incurs published per-token pricing and bounded runtime variance while deterministic code still locks all IDs, cutoffs, metric arithmetic, caps, and allocation dollars (`VerifiedFactSheet` + validator boundary).

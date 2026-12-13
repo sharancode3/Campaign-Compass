@@ -6,13 +6,16 @@ import ast
 import csv
 import dataclasses
 import json
+import os
 import sqlite3
 import tempfile
+import types
 import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CODE_DIR = REPO_ROOT / "code"
@@ -26,7 +29,8 @@ from campaign_compass.media_inventory import (
     inspect_single_media_file,
     validate_allowlisted_media_path,
 )
-from campaign_compass.narrative import validate_narrative_against_fact_sheet
+from campaign_compass.narrative import ExtractionAdapterAsNarrativeTransport, validate_narrative_against_fact_sheet
+from campaign_compass.orchestration_types import PipelineStageState
 from campaign_compass.orchestrator import CampaignOrchestrator, run_selected_cases
 from campaign_compass.repository import SqliteCampaignRepository
 from campaign_compass.semantic_cache import SemanticExtractionCache
@@ -34,10 +38,20 @@ from campaign_compass.semantic_extractor import (
     BoundedSemanticExtractor,
     TransientProviderError,
     TransportResponse,
+    _supports_temperature_zero,
+    estimate_openai_cost_usd,
 )
 from campaign_compass.semantic_schemas import SCHEMA_VERSION, ApprovalState, CaseSemanticExtraction, SemanticIssueCode
 from campaign_compass.semantic_security import PROMPT_VERSION, build_delimited_extraction_prompt
-from campaign_compass.vision_pipeline import MediaObservationCache, VISION_PROMPT_VERSION, VISION_SCHEMA_VERSION
+from campaign_compass.vision_pipeline import (
+    MediaObservationCache,
+    OpenAIVisionTransport,
+    VISION_PROMPT_VERSION,
+    VISION_SCHEMA_VERSION,
+    VisionCallOutcome,
+    VisionObservation,
+    evaluate_media_relevance,
+)
 from campaign_compass.writer import (
     CsvOutputWriter,
     CsvSerializationError,
@@ -355,6 +369,23 @@ class Stage09SecurityAndHardeningTests(unittest.TestCase):
         self.assertEqual(flaky.calls, 3)  # initial + 2 retries bounded strictly
         self.assertTrue(any(i.code == SemanticIssueCode.UNPARSEABLE for i in res.issues))
 
+        # Orchestrator must mark UNPARSEABLE extraction return honestly as degraded fallback
+        req54 = next(r for r in self.repo.load_requests() if r.case_id == "case_54")
+        with tempfile.TemporaryDirectory() as tmp:
+            orch_flaky = CampaignOrchestrator(
+                self.repo,
+                extraction_transport=flaky,
+                narrative_transport=None,
+                work_dir=Path(tmp) / "w",
+                cache_dir=Path(tmp) / "c",
+                allow_offline_fallback=True,
+                max_retries=0,
+            )
+            out_flaky = orch_flaky.execute_case(req54)
+        self.assertTrue(out_flaky.trace.fallback_applied)
+        self.assertIn("semantic_extraction_fallback_unparseable", out_flaky.trace.fallback_reasons)
+        self.assertIn("semantic_extraction_unparseable:TransientProviderError", out_flaky.trace.error_codes)
+
         # Fail closed when offline fallback is disallowed and no API key configured
         orch_strict = CampaignOrchestrator(self.repo, allow_offline_fallback=False)
         with self.assertRaises(CredentialsMissingError):
@@ -467,6 +498,473 @@ class Stage09SecurityAndHardeningTests(unittest.TestCase):
         for p in scan_targets:
             txt = p.read_text(encoding="utf-8", errors="ignore")
             self.assertIsNone(sec_pat.search(txt), f"Potential secret found in {p}")
+
+    def test_openai_cost_estimation_and_reasoning_temperature_guard(self) -> None:
+        self.assertTrue(_supports_temperature_zero("gpt-4o-mini"))
+        self.assertFalse(_supports_temperature_zero("gpt-5-mini"))
+        self.assertFalse(_supports_temperature_zero("o3-mini"))
+        cost, st = estimate_openai_cost_usd("gpt-5-mini-2025-08-07", 1_000_000, 500_000)
+        self.assertEqual(st, "estimated_published_rates")
+        self.assertEqual(cost, Decimal("1.25"))
+        unk_cost, unk_st = estimate_openai_cost_usd("custom-private-model", 100, 50)
+        self.assertIsNone(unk_cost)
+        self.assertEqual(unk_st, "pricing_table_not_configured")
+        loc_cost, loc_st = estimate_openai_cost_usd(
+            "gemma3:4b", 1200, 300, base_url="http://localhost:11434/v1"
+        )
+        self.assertEqual(loc_cost, Decimal("0"))
+        self.assertEqual(loc_st, "local_endpoint_zero_cost")
+
+    def test_usage_report_prevents_double_counting_and_labels_local_vision_honestly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trace_path = root / "trace.jsonl"
+            report_path = root / "usage.md"
+            eval_md = root / "eval.md"
+            out_csv = REPO_ROOT / "dataset" / "sample_output.csv"
+            in_csv = REPO_ROOT / "dataset" / "sample_marketing_requests.csv"
+
+            trace_rows = [
+                {
+                    "case_id": "case_x1",
+                    "final_state": "output_validated",
+                    "validator_passed": True,
+                    "fallback_applied": False,
+                    "fallback_reasons": [],
+                    "error_codes": [],
+                    "extraction_telemetry": {
+                        "provider": "openai",
+                        "model_name": "gpt-4o-mini",
+                        "cache_hit": False,
+                        "retry_count": 0,
+                        "input_tokens": 1000,
+                        "output_tokens": 500,
+                        "estimated_cost_usd": "0.0012",
+                    },
+                    "vision_telemetry": {
+                        "provider_label": "ollama_openai_compatible",
+                        "model_id": "gemma3:4b",
+                        "capability_available": True,
+                        "cache_hits": 0,
+                        "cache_misses": 3,
+                        "inspected_frames_count": 8,
+                        "prompt_tokens": 900,
+                        "completion_tokens": 120,
+                        "estimated_cost_usd": "0",
+                        "retry_count": 1,
+                    },
+                    "narrative_telemetry": {
+                        "provider": "ollama_openai_compatible",
+                        "model_name": "gemma3:4b",
+                        "fallback_used": False,
+                        "cache_hit": False,
+                        "retry_count": 0,
+                        "input_tokens": 400,
+                        "output_tokens": 150,
+                        "estimated_cost_usd": None,
+                    },
+                },
+                {
+                    "case_id": "case_x2",
+                    "final_state": "output_validated",
+                    "validator_passed": True,
+                    "fallback_applied": False,
+                    "fallback_reasons": [],
+                    "error_codes": [],
+                    "vision_telemetry": {
+                        "provider_label": "ollama_openai_compatible",
+                        "model_id": "gemma3:4b",
+                        "capability_available": True,
+                        "cache_hits": 3,
+                        "cache_misses": 0,
+                        "inspected_frames_count": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "estimated_cost_usd": "0",
+                        "retry_count": 0,
+                    },
+                },
+                {
+                    "case_id": "case_x3",
+                    "final_state": "degraded_fallback",
+                    "validator_passed": True,
+                    "fallback_applied": True,
+                    "fallback_reasons": ["semantic_extraction_fallback_unparseable"],
+                    "error_codes": ["semantic_extraction_unparseable:APITimeoutError"],
+                    "extraction_telemetry": {
+                        "provider": "ollama_openai_compatible",
+                        "model_name": "gemma3:4b",
+                        "cache_hit": False,
+                        "retry_count": 1,
+                        "input_tokens": None,
+                        "output_tokens": None,
+                        "estimated_cost_usd": None,
+                        "cost_status": "unavailable",
+                    },
+                    "vision_telemetry": {
+                        "provider_label": "ollama_openai_compatible",
+                        "model_id": "gemma3:4b",
+                        "capability_available": True,
+                        "cache_hits": 0,
+                        "cache_misses": 0,
+                        "inspected_frames_count": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "limitations": [],
+                    },
+                },
+            ]
+            trace_path.write_text("\n".join(json.dumps(r) for r in trace_rows) + "\n", encoding="utf-8")
+
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OPENAI_BASE_URL", None)
+                write_usage_report_markdown(
+                    report_path=report_path,
+                    run_command="test-cmd",
+                    code_commit="deadbeef",
+                    dataset_dir=REPO_ROOT / "dataset",
+                    input_csv=in_csv,
+                    output_csv=out_csv,
+                    trace_jsonl=trace_path,
+                    started_at_utc="2026-12-13T00:00:00Z",
+                    finished_at_utc="2026-12-13T00:00:01Z",
+                    elapsed_seconds=1.0,
+                )
+            text = report_path.read_text(encoding="utf-8")
+            # Extraction cost must appear once ($0.0012), not double-counted ($0.0017)
+            self.assertIn("| Total Estimated API Cost (USD) | $0.0012 |", text)
+            # Live API calls = 1 extraction + 3 uncached vision targets + 1 narrative = 5 (cached case_x2 & timeout case_x3 excluded)
+            self.assertIn("| Live External LLM API Calls | 5 |", text)
+            self.assertIn("| `semantic_extraction` | `ollama_openai_compatible` | `gemma3:4b` | 1 | 0 | 1 | 0 | 1 | 0 | 0 | $0.0000 |", text)
+            self.assertIn("| `vision_inspection` | `ollama_openai_compatible` | `gemma3:4b` | 2 | 3 | 0 | 3 | 1 | 900 | 120 | $0.0000 |", text)
+
+            summary = evaluate_output_csv(
+                dataset_dir=REPO_ROOT / "dataset",
+                input_csv=in_csv,
+                output_csv=out_csv,
+            )
+            write_evaluation_markdown(
+                summary=summary,
+                dataset_dir=REPO_ROOT / "dataset",
+                input_csv=in_csv,
+                output_csv=out_csv,
+                report_path=eval_md,
+            )
+            self.assertIn("Evaluator Scope Note:", eval_md.read_text(encoding="utf-8"))
+
+    def test_openai_vision_transport_retries_malformed_json_and_fails_empty_validation(self) -> None:
+        repo = SqliteCampaignRepository(REPO_ROOT / "dataset")
+        try:
+            reqs = {r.case_id: r for r in repo.load_requests(REPO_ROOT / "dataset" / "marketing_requests.csv")}
+            pkt = repo.build_evidence_packet(reqs["case_236"])
+        finally:
+            repo.close()
+        rel = evaluate_media_relevance(pkt, dataset_dir=REPO_ROOT / "dataset")
+        self.assertTrue(rel.targets)
+        target = rel.targets[0]
+        ts0 = target.sample_timestamps_ms[0] if target.sample_timestamps_ms else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "frame.jpg"
+            img_path.write_bytes(b"\xff\xd8\xff\xe0MOCKJPEG")
+
+            valid_payload = {
+                "ad_id": target.ad_id,
+                "relative_path": target.relative_path,
+                "media_type": target.media_type,
+                "panel_index": target.panel_index,
+                "timestamp_ms": ts0,
+                "observable_scene": "Coffee cup placed on counter near mobile order pickup sign.",
+                "visible_objects": ["iced coffee cup", "pickup counter"],
+                "visible_text": "Order Ahead",
+                "cta_visibility": "Order ahead button visible",
+                "evidence_pointer": f"{target.relative_path} @ 00:00.{ts0:03d}" if ts0 is not None else target.relative_path,
+            }
+
+            class _FakeChatCompletions:
+                def __init__(self, responses: list[str]) -> None:
+                    self._responses = list(responses)
+
+                def create(self, **kwargs: object) -> object:
+                    content = self._responses.pop(0)
+                    msg = types.SimpleNamespace(content=content)
+                    usage = types.SimpleNamespace(prompt_tokens=120, completion_tokens=45)
+                    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=usage)
+
+            # Case A: invalid JSON attempt 1 -> fenced valid JSON attempt 2
+            fake_a = _FakeChatCompletions(["not-json {", f"```json\n{json.dumps(valid_payload)}\n```"])
+            fake_mod_a = types.SimpleNamespace(OpenAI=lambda **kw: types.SimpleNamespace(chat=types.SimpleNamespace(completions=fake_a)))
+            with patch.dict(
+                os.environ,
+                {"OPENAI_API_KEY": "ollama", "OPENAI_BASE_URL": "http://localhost:11434/v1"},
+                clear=False,
+            ):
+                with patch.dict(sys.modules, {"openai": fake_mod_a}):
+                    tr = OpenAIVisionTransport(model_id="gemma3:4b", base_url="http://localhost:11434/v1")
+                    out_a = tr.inspect_images(
+                        case_id="case_236",
+                        target=target,
+                        image_paths=((img_path, target.panel_index, ts0),),
+                        prompt_text="prompt",
+                    )
+            self.assertTrue(out_a.capability_available)
+            self.assertEqual(out_a.retry_count, 1)
+            self.assertEqual(out_a.provider_label, "ollama_openai_compatible")
+            self.assertEqual(out_a.estimated_cost_usd, Decimal("0"))
+            self.assertEqual(len(out_a.observations), 1)
+
+            # Case B: persistent out-of-range timestamp -> fails cleanly with capability_available=False
+            bad_payload = dict(valid_payload)
+            bad_payload["timestamp_ms"] = 999999
+            fake_b = _FakeChatCompletions([json.dumps(bad_payload), json.dumps(bad_payload)])
+            fake_mod_b = types.SimpleNamespace(OpenAI=lambda **kw: types.SimpleNamespace(chat=types.SimpleNamespace(completions=fake_b)))
+            with patch.dict(
+                os.environ,
+                {"OPENAI_API_KEY": "ollama", "OPENAI_BASE_URL": "http://localhost:11434/v1"},
+                clear=False,
+            ):
+                with patch.dict(sys.modules, {"openai": fake_mod_b}):
+                    tr = OpenAIVisionTransport(model_id="gemma3:4b", base_url="http://localhost:11434/v1")
+                    out_b = tr.inspect_images(
+                        case_id="case_236",
+                        target=target,
+                        image_paths=((img_path, target.panel_index, ts0),),
+                        prompt_text="prompt",
+                    )
+            self.assertFalse(out_b.capability_available)
+            self.assertEqual(out_b.observations, ())
+            self.assertTrue((out_b.limitation or "").startswith("vision_schema_validation_failed:"))
+
+    def test_end_to_end_orchestrator_on_case_236_with_local_mock_transports(self) -> None:
+        class _LocalMockModelTransport:
+            @property
+            def provider_name(self) -> str:
+                return "ollama_openai_compatible"
+
+            @property
+            def model_name(self) -> str:
+                return "gemma3:4b"
+
+            def extract_json(self, system_prompt: str, user_prompt: str) -> TransportResponse:
+                if "VERIFIED_FACT_SHEET" in user_prompt:
+                    start = user_prompt.index("<VERIFIED_FACT_SHEET>\n") + len("<VERIFIED_FACT_SHEET>\n")
+                    end = user_prompt.index("\n</VERIFIED_FACT_SHEET>")
+                    fs = json.loads(user_prompt[start:end])
+                    cid = fs["case_id"]
+                    bd = fs["budget_usd"]
+                    obj = fs["objective"]
+                    allocs = ", ".join(f"{a['ad_variant_id']} on {a['scope_id']} (${a['allocation_usd']})" for a in fs["allocations"])
+                    msg = {
+                        "rationale": f"For {cid} ({obj}, budget ${bd}): allocate {allocs}; leave ${fs['unallocated_budget_usd']} unallocated.",
+                        "cited_source_ids": [cid] + fs["allowed_source_ids"][:2],
+                    }
+                    return TransportResponse(json.dumps(msg), 220, 60, 12.0, Decimal("0"), "local_endpoint_zero_cost")
+                empty_ext = {
+                    "schema_version": SCHEMA_VERSION,
+                    "case_id": "case_236",
+                    "request_directive": None,
+                    "report_authorities": [],
+                    "ad_limit_terms": [],
+                    "signed_contributions": [],
+                    "secondary_metric_language": None,
+                    "test_economics": [],
+                    "ab_designs": [],
+                    "issues": [],
+                }
+                return TransportResponse(json.dumps(empty_ext), 310, 75, 14.0, Decimal("0"), "local_endpoint_zero_cost")
+
+        class _LocalMockVisionTransport:
+            model_id = "gemma3:4b"
+            provider_label = "ollama_openai_compatible"
+
+            def inspect_images(self, *, case_id: str, target, image_paths, prompt_text: str) -> VisionCallOutcome:
+                ts0 = target.sample_timestamps_ms[0] if target.sample_timestamps_ms else None
+                obs = VisionObservation(
+                    ad_id=target.ad_id,
+                    relative_path=target.relative_path,
+                    media_type=target.media_type,
+                    panel_index=target.panel_index,
+                    timestamp_ms=ts0,
+                    observable_scene="Barista hands drink over counter.",
+                    visible_objects=("drink", "counter"),
+                    visible_text="Pickup ready",
+                    cta_visibility="Order Now",
+                    evidence_pointer=f"{target.relative_path} @ 00:00",
+                )
+                return VisionCallOutcome(
+                    capability_available=True,
+                    model_id=self.model_id,
+                    observations=(obs,),
+                    latency_ms=25,
+                    prompt_tokens=180,
+                    completion_tokens=40,
+                    provider_label=self.provider_label,
+                    estimated_cost_usd=Decimal("0"),
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ext_tr = _LocalMockModelTransport()
+            nar_tr = ExtractionAdapterAsNarrativeTransport(ext_tr)
+            vis_tr = _LocalMockVisionTransport()
+            out_csv = root / "out_236.csv"
+            trace_jsonl = root / "trace_236.jsonl"
+            repo = SqliteCampaignRepository(REPO_ROOT / "dataset")
+            try:
+                reqs = {r.case_id: r for r in repo.load_requests(REPO_ROOT / "dataset" / "marketing_requests.csv")}
+                orch = CampaignOrchestrator(
+                    repo,
+                    extraction_transport=ext_tr,
+                    narrative_transport=nar_tr,
+                    vision_transport=vis_tr,
+                    work_dir=root / "work",
+                    cache_dir=root / "vcache",
+                    allow_offline_fallback=False,
+                )
+                res = orch.execute_case(reqs["case_236"])
+            finally:
+                repo.close()
+
+            self.assertTrue(res.evaluation.passed)
+            self.assertEqual(res.trace.final_state, PipelineStageState.OUTPUT_VALIDATED)
+            self.assertFalse(res.trace.fallback_applied)
+            self.assertIsNotNone(res.trace.vision_telemetry)
+            assert res.trace.vision_telemetry is not None
+            self.assertTrue(res.trace.vision_telemetry.capability_available)
+            self.assertEqual(res.trace.vision_telemetry.provider_label, "ollama_openai_compatible")
+            self.assertEqual(res.trace.vision_telemetry.inspected_frames_count, 8)
+
+            # Verify full run_selected_cases serialization + independent evaluator pass on single-case subset
+            single_in = root / "in_236.csv"
+            with (REPO_ROOT / "dataset" / "marketing_requests.csv").open("r", encoding="utf-8", newline="") as fh:
+                r_hdr = next(csv.reader(fh))
+            with (REPO_ROOT / "dataset" / "marketing_requests.csv").open("r", encoding="utf-8", newline="") as fh:
+                row_236 = next(row for row in csv.DictReader(fh) if row["case_id"] == "case_236")
+            _write_lf_csv(single_in, r_hdr, [row_236])
+
+            outputs, _ = run_selected_cases(
+                dataset_dir=REPO_ROOT / "dataset",
+                input_csv=single_in,
+                output_csv=out_csv,
+                trace_jsonl=trace_jsonl,
+                extraction_transport=ext_tr,
+                narrative_transport=nar_tr,
+                vision_transport=vis_tr,
+                work_dir=root / "work",
+                cache_dir=root / "vcache",
+                allow_offline_fallback=False,
+            )
+            self.assertEqual(len(outputs), 1)
+            ev_sum = evaluate_output_csv(
+                dataset_dir=REPO_ROOT / "dataset",
+                input_csv=single_in,
+                output_csv=out_csv,
+                trace_jsonl=trace_jsonl,
+            )
+            self.assertEqual(ev_sum.fail_count, 0)
+            self.assertEqual(ev_sum.pass_count, 1)
+
+    def test_live_extraction_with_signed_contributions_runs_cleanly_on_case_59(self) -> None:
+        class _Case59MockTransport:
+            @property
+            def provider_name(self) -> str:
+                return "ollama_openai_compatible"
+
+            @property
+            def model_name(self) -> str:
+                return "gemma3:4b"
+
+            def extract_json(self, system_prompt: str, user_prompt: str) -> TransportResponse:
+                if "VERIFIED_FACT_SHEET" in user_prompt:
+                    start = user_prompt.index("<VERIFIED_FACT_SHEET>\n") + len("<VERIFIED_FACT_SHEET>\n")
+                    end = user_prompt.index("\n</VERIFIED_FACT_SHEET>")
+                    fs = json.loads(user_prompt[start:end])
+                    cid = fs["case_id"]
+                    allocs = ", ".join(
+                        f"{a['ad_variant_id']} on {a['scope_id']} (${a['allocation_usd']})"
+                        for a in fs["allocations"]
+                    )
+                    msg = {
+                        "rationale": f"For {cid}: {allocs}; leave ${fs['unallocated_budget_usd']} unallocated.",
+                        "cited_source_ids": [cid] + fs["allowed_source_ids"][:3],
+                    }
+                    return TransportResponse(json.dumps(msg), 180, 50, 10.0, Decimal("0"), "local_endpoint_zero_cost")
+                # Verify scored case_59 extraction parsing end-to-end
+                repo_local = SqliteCampaignRepository(REPO_ROOT / "dataset")
+                try:
+                    req59 = next(
+                        r for r in repo_local.load_requests(REPO_ROOT / "dataset" / "marketing_requests.csv")
+                        if r.case_id == "case_59"
+                    )
+                    pkt59 = repo_local.build_evidence_packet(req59)
+                finally:
+                    repo_local.close()
+                import re
+
+                signed_items = []
+                for lim in pkt59.ad_limits:
+                    m_c = re.search(r"Contribution is \$(\d+(?:\.\d+)?)", lim.reason)
+                    if m_c and lim.reported_on <= req59.as_of and "not approved" not in lim.reason.lower() and "superseded" not in lim.reason.lower():
+                        signed_items.append(
+                            {
+                                "source_id": lim.limit_id,
+                                "ad_id": lim.ad_id,
+                                "currency": "USD",
+                                "amount_per_outcome": m_c.group(1),
+                                "unit_basis": "per qualifying order",
+                                "approval_state": "approved_current",
+                                "booking_applicability": "this reservation only",
+                                "incentive_interaction": "before_incentive",
+                                "reported_on": lim.reported_on.isoformat(),
+                                "effective_on": lim.effective_on.isoformat(),
+                                "citation": {
+                                    "source_id": lim.limit_id,
+                                    "quote": lim.reason[:60],
+                                    "confidence": 0.9,
+                                    "confidence_rationale": "matched limit",
+                                },
+                            }
+                        )
+                if not signed_items:
+                    raise AssertionError(f"Expected >= 1 signed_items on case_59, got 0")
+                payload = {
+                    "schema_version": SCHEMA_VERSION,
+                    "case_id": "case_59",
+                    "request_directive": None,
+                    "report_authorities": [],
+                    "ad_limit_terms": [],
+                    "signed_contributions": signed_items,
+                    "secondary_metric_language": None,
+                    "test_economics": [],
+                    "ab_designs": [],
+                    "issues": [],
+                }
+                return TransportResponse(json.dumps(payload), 260, 90, 11.0, Decimal("0"), "local_endpoint_zero_cost")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ext_tr = _Case59MockTransport()
+            nar_tr = ExtractionAdapterAsNarrativeTransport(ext_tr)
+            repo = SqliteCampaignRepository(REPO_ROOT / "dataset")
+            try:
+                req59 = next(
+                    r for r in repo.load_requests(REPO_ROOT / "dataset" / "marketing_requests.csv")
+                    if r.case_id == "case_59"
+                )
+                orch = CampaignOrchestrator(
+                    repo,
+                    extraction_transport=ext_tr,
+                    narrative_transport=nar_tr,
+                    work_dir=root / "w",
+                    cache_dir=root / "c",
+                    allow_offline_fallback=False,
+                )
+                out = orch.execute_case(req59)
+            finally:
+                repo.close()
+            self.assertTrue(out.evaluation.passed)
+            self.assertEqual(out.trace.final_state, PipelineStageState.OUTPUT_VALIDATED)
+            self.assertFalse(out.trace.fallback_applied)
 
 
 if __name__ == "__main__":

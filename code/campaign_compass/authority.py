@@ -92,31 +92,39 @@ def classify_outcome_definition_text(
     semantic_map: dict[str, ReportAuthorityExtraction] | None = None,
 ) -> tuple[AuthorityKind, bool, bool]:
     """Classify (authority_kind, explicit_replaces_or_controls, is_partial_or_open)."""
-    if semantic_map and report.report_id in semantic_map:
-        ext = semantic_map[report.report_id]
-        replaces = bool(ext.supersedes_or_replaces or (ext.what_controls and "control" in ext.what_controls.lower()))
-        partial = bool(ext.is_partial_or_open or ext.authority_kind == AuthorityKind.PARTIAL)
-        return ext.authority_kind, replaces, partial
-
     defn = (report.measurement_definition or "").strip().lower()
     if not defn:
-        return AuthorityKind.UNKNOWN, False, False
-    if "placeholder" in defn:
-        return AuthorityKind.PLACEHOLDER, False, False
-    if "qualification review still open" in defn or report.count is None:
-        return AuthorityKind.PROVISIONAL, False, True
-    if "partial" in defn or "incomplete" in defn:
-        return AuthorityKind.PARTIAL, False, True
-    if "operational dashboard" in defn or ("dashboard" in defn and not SIGNED_WORD_REGEX.search(defn)):
-        return AuthorityKind.DASHBOARD, False, False
-    if SIGNED_WORD_REGEX.search(defn):
+        det_kind, det_replaces, det_partial = AuthorityKind.UNKNOWN, False, False
+    elif "placeholder" in defn:
+        det_kind, det_replaces, det_partial = AuthorityKind.PLACEHOLDER, False, False
+    elif "qualification review still open" in defn or report.count is None:
+        det_kind, det_replaces, det_partial = AuthorityKind.PROVISIONAL, False, True
+    elif "partial" in defn or "incomplete" in defn:
+        det_kind, det_replaces, det_partial = AuthorityKind.PARTIAL, False, True
+    elif "operational dashboard" in defn or ("dashboard" in defn and not SIGNED_WORD_REGEX.search(defn)):
+        det_kind, det_replaces, det_partial = AuthorityKind.DASHBOARD, False, False
+    elif SIGNED_WORD_REGEX.search(defn):
         replaces = "replacing" in defn or "supersedes" in defn or "controls" in defn
-        return AuthorityKind.SIGNED, replaces, False
-    if "final attributed outcome" in defn or "final unique qualifying outcomes" in defn:
-        return AuthorityKind.FINAL, "reconciliation" in defn, False
-    if PROVISIONAL_WORD_REGEX.search(defn):
-        return AuthorityKind.PROVISIONAL, False, False
-    return AuthorityKind.UNKNOWN, False, False
+        det_kind, det_replaces, det_partial = AuthorityKind.SIGNED, replaces, False
+    elif "final attributed outcome" in defn or "final unique qualifying outcomes" in defn:
+        det_kind, det_replaces, det_partial = AuthorityKind.FINAL, "reconciliation" in defn, False
+    elif PROVISIONAL_WORD_REGEX.search(defn):
+        det_kind, det_replaces, det_partial = AuthorityKind.PROVISIONAL, False, False
+    else:
+        det_kind, det_replaces, det_partial = AuthorityKind.UNKNOWN, False, False
+
+    if semantic_map and report.report_id in semantic_map:
+        ext = semantic_map[report.report_id]
+        sem_replaces = bool(ext.supersedes_or_replaces or (ext.what_controls and "control" in ext.what_controls.lower()))
+        sem_partial = bool(ext.is_partial_or_open or ext.authority_kind == AuthorityKind.PARTIAL)
+        resolved_kind = (
+            det_kind
+            if det_kind != AuthorityKind.UNKNOWN
+            else ext.authority_kind
+        )
+        return resolved_kind, (det_replaces or sem_replaces), (det_partial or sem_partial)
+
+    return det_kind, det_replaces, det_partial
 
 
 def _extract_window(defn: str | None) -> tuple[str, str] | None:
@@ -349,21 +357,18 @@ def classify_ad_limit_approval(
     non-approval ('Not approved for the current booking', 'Next-cycle finance revision')
     is classified as NOT_APPROVED_FUTURE regardless of booking window.
     """
-    if semantic_map and limit.limit_id in semantic_map:
-        return semantic_map[limit.limit_id].approval_state
-
     reason = limit.reason.lower()
     if (
         "next-cycle" in reason
         or "not approved for the current booking" in reason
         or "next booking proposal" in reason
     ):
-        return ApprovalState.NOT_APPROVED_FUTURE
-    if "superseded by" in reason or "earlier provisional" in reason:
-        return ApprovalState.SUPERSEDED if "superseded by" in reason else ApprovalState.PROVISIONAL
-    if PROVISIONAL_WORD_REGEX.search(reason):
-        return ApprovalState.PROVISIONAL
-    if SIGNED_WORD_REGEX.search(reason) or any(
+        det_state = ApprovalState.NOT_APPROVED_FUTURE
+    elif "superseded by" in reason or "earlier provisional" in reason:
+        det_state = ApprovalState.SUPERSEDED if "superseded by" in reason else ApprovalState.PROVISIONAL
+    elif PROVISIONAL_WORD_REGEX.search(reason):
+        det_state = ApprovalState.PROVISIONAL
+    elif SIGNED_WORD_REGEX.search(reason) or any(
         tok in reason
         for tok in (
             "updated operations approval",
@@ -380,8 +385,21 @@ def classify_ad_limit_approval(
             "follow-up only",
         )
     ):
-        return ApprovalState.APPROVED_CURRENT
-    return ApprovalState.UNKNOWN
+        det_state = ApprovalState.APPROVED_CURRENT
+    else:
+        det_state = ApprovalState.UNKNOWN
+
+    if semantic_map and limit.limit_id in semantic_map:
+        sem_state = semantic_map[limit.limit_id].approval_state
+        if det_state in (
+            ApprovalState.NOT_APPROVED_FUTURE,
+            ApprovalState.REJECTED,
+            ApprovalState.SUPERSEDED,
+        ):
+            return det_state
+        if det_state == ApprovalState.UNKNOWN and sem_state != ApprovalState.UNKNOWN:
+            return sem_state
+    return det_state
 
 
 def resolve_ad_limit(

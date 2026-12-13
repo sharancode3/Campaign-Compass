@@ -12,6 +12,8 @@ Strict control-flow & trust guarantees:
 from __future__ import annotations
 
 import json
+import sys
+import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -54,13 +56,14 @@ from .orchestration_types import (
 )
 from .repository import SqliteCampaignRepository
 from .resolver import CaseEvidenceResolution, resolve_case_evidence
+from .semantic_cache import SemanticExtractionCache
 from .semantic_extractor import (
     BoundedSemanticExtractor,
     FatalProviderError,
     ModelTransport,
     TransientProviderError,
 )
-from .semantic_schemas import SCHEMA_VERSION, ApprovalState, CaseSemanticExtraction
+from .semantic_schemas import SCHEMA_VERSION, ApprovalState, CaseSemanticExtraction, SemanticIssueCode
 from .semantic_security import classify_case_prose_patterns
 from .test_designer import ProposedTestPlan, design_future_test
 from .vision_pipeline import (
@@ -272,7 +275,11 @@ class CampaignOrchestrator:
         self._cache_dir = cache_dir or (self._repo_root / ".cache" / "vision_cache")
         self._allow_offline_fallback = allow_offline_fallback
         self._extractor = (
-            BoundedSemanticExtractor(extraction_transport, max_retries=max_retries)
+            BoundedSemanticExtractor(
+                extraction_transport,
+                cache=SemanticExtractionCache(self._cache_dir.parent / "semantic_cache"),
+                max_retries=max_retries,
+            )
             if extraction_transport is not None
             else None
         )
@@ -324,6 +331,21 @@ class CampaignOrchestrator:
             else:
                 try:
                     extraction = self._extractor.extract(packet)
+                    unparseable_iss = next(
+                        (iss for iss in extraction.issues if iss.code == SemanticIssueCode.UNPARSEABLE),
+                        None,
+                    )
+                    if unparseable_iss is not None:
+                        err_kind = "UNPARSEABLE"
+                        err_detail = ""
+                        if "attempt(s): " in unparseable_iss.message:
+                            tail = " ".join(unparseable_iss.message.split("attempt(s): ", 1)[1].split())
+                            err_kind = tail.split(":", 1)[0].strip() or "UNPARSEABLE"
+                            err_detail = tail[:140]
+                        error_codes.append(f"semantic_extraction_unparseable:{err_kind}")
+                        if err_detail:
+                            error_codes.append(f"extraction_detail:{err_detail}")
+                        fallback_reasons.append("semantic_extraction_fallback_unparseable")
                 except CredentialsMissingError:
                     if not self._allow_offline_fallback:
                         raise
@@ -447,6 +469,8 @@ class CampaignOrchestrator:
             fallback_reasons.append(nar_telemetry.error_code or "narrative_fallback")
             if nar_telemetry.error_code:
                 error_codes.append(nar_telemetry.error_code)
+            if nar_telemetry.error_detail:
+                error_codes.append(f"narrative_detail:{nar_telemetry.error_detail}")
         states.append(PipelineStageState.EXPLANATION_GENERATED.value)
 
         plan = CampaignPlan(
@@ -509,6 +533,9 @@ class CampaignOrchestrator:
             prompt_tokens=media_summary.total_prompt_tokens,
             completion_tokens=media_summary.total_completion_tokens,
             limitations=media_summary.limitations,
+            provider_label=media_summary.provider_label,
+            estimated_cost_usd=media_summary.estimated_cost_usd,
+            retry_count=media_summary.retry_count,
         )
         trace = CaseTraceRecord(
             case_id=request.case_id,
@@ -551,7 +578,10 @@ def run_selected_cases(
     extraction_transport: ModelTransport | None = None,
     narrative_transport: NarrativeTransport | None = None,
     vision_transport: VisionTransport | None = None,
+    work_dir: Path | None = None,
+    cache_dir: Path | None = None,
     allow_offline_fallback: bool = False,
+    progress: bool = False,
 ) -> tuple[list[CaseOrchestrationOutput], Path | None]:
     """Execute bounded orchestrator over selected cases and write validated output.csv & optional JSONL trace."""
     repo = SqliteCampaignRepository(dataset_dir)
@@ -573,10 +603,37 @@ def run_selected_cases(
             extraction_transport=extraction_transport,
             narrative_transport=narrative_transport,
             vision_transport=vision_transport,
+            work_dir=work_dir,
+            cache_dir=cache_dir,
             allow_offline_fallback=allow_offline_fallback,
         )
-        for req in selected_reqs:
-            outputs.append(orchestrator.execute_case(req))
+        total_reqs = len(selected_reqs)
+        for idx, req in enumerate(selected_reqs, start=1):
+            t_case = time.perf_counter()
+            res = orchestrator.execute_case(req)
+            outputs.append(res)
+            if progress:
+                case_sec = time.perf_counter() - t_case
+                ext_state = (
+                    "skip"
+                    if not res.trace.routing.needs_semantic_extraction
+                    else (
+                        "fallback"
+                        if "semantic_extraction_fallback_unparseable" in res.trace.fallback_reasons
+                        or "extraction_provider_unavailable" in res.trace.fallback_reasons
+                        else "ok"
+                    )
+                )
+                nar_state = (
+                    "fallback"
+                    if res.trace.narrative_telemetry and res.trace.narrative_telemetry.fallback_used
+                    else "ok"
+                )
+                sys.stderr.write(
+                    f"[{idx}/{total_reqs}] {req.case_id} -> {res.trace.final_state.value} "
+                    f"({case_sec:.1f}s, ext={ext_state}, nar={nar_state}, fallback={res.trace.fallback_applied})\n"
+                )
+                sys.stderr.flush()
     finally:
         repo.close()
 

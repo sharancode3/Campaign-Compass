@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -220,9 +221,14 @@ class Stage08OrchestrationAndWriterTests(unittest.TestCase):
         self.assertTrue(out.evaluation.passed, out.evaluation.issues)
 
     def test_representative_branches_end_to_end_csv_and_trace_cli(self) -> None:
+        env = os.environ.copy()
+        env["CAMPAIGN_COMPASS_DISABLE_DOTENV"] = "1"
+        for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CAMPAIGN_COMPASS_MODEL"):
+            env.pop(k, None)
         with tempfile.TemporaryDirectory() as tmp:
             out_csv = Path(tmp) / "rep_output.csv"
             trace_jsonl = Path(tmp) / "rep_trace.jsonl"
+            usage_md = Path(tmp) / "usage_rep.md"
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -234,8 +240,11 @@ class Stage08OrchestrationAndWriterTests(unittest.TestCase):
                     str(out_csv),
                     "--trace-output",
                     str(trace_jsonl),
+                    "--usage-report",
+                    str(usage_md),
                 ],
                 cwd=str(REPO_ROOT),
+                env=env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -246,6 +255,8 @@ class Stage08OrchestrationAndWriterTests(unittest.TestCase):
             self.assertEqual(summary["passed"], 9)
             self.assertEqual(summary["failed"], 0)
             self.assertFalse(summary["credentials_configured"])
+            self.assertTrue(usage_md.is_file())
+            self.assertIn("Total Requests Processed | 9", usage_md.read_text(encoding="utf-8"))
 
             # Verify exact CSV structure, LF line endings, header order, and JSON arrays
             verify_serialized_csv_structure(out_csv)
@@ -296,6 +307,71 @@ class Stage08OrchestrationAndWriterTests(unittest.TestCase):
         temp_chk = Path(tempfile.gettempdir()) / "cc_writer_check.csv"
         if temp_chk.is_file():
             temp_chk.unlink()
+
+    def test_inline_source_id_ignores_schema_words_and_catches_fake_ids(self) -> None:
+        nar = _MockNarrativeTransport(
+            [
+                json.dumps(
+                    {
+                        "rationale": (
+                            "For case_38, ad_67 on scope_329 uses allocation_usd $145 "
+                            "(not historical ad_dollar or case_id / scope_id / ad_variant_id keys)."
+                        ),
+                        "cited_source_ids": ["case_38", "scope_329"],
+                    }
+                )
+            ]
+        )
+        orch = CampaignOrchestrator(
+            self.repo,
+            inventory=self.inventory,
+            narrative_transport=nar,
+            allow_offline_fallback=True,
+            max_retries=1,
+        )
+        out = orch.execute_case(self.scored["case_38"])
+        self.assertTrue(out.evaluation.passed, out.evaluation.issues)
+        self.assertFalse(out.trace.narrative_telemetry.fallback_used)
+
+        # Still catch fabricated digit-containing inline IDs (e.g., ad_999999)
+        bad_res = validate_narrative_against_fact_sheet(
+            rationale="Allocate $145 to ad_999999.",
+            cited_source_ids=(),
+            fact_sheet=out.fact_sheet,
+        )
+        self.assertFalse(bad_res.passed)
+        self.assertTrue(any(i.code == "unknown_cited_source_id_in_narrative" for i in bad_res.issues))
+        # And still reject JSON key strings if explicitly placed inside cited_source_ids array
+        bad_cited = validate_narrative_against_fact_sheet(
+            rationale="Grounded $145 summary for ad_67.",
+            cited_source_ids=("scope_id",),
+            fact_sheet=out.fact_sheet,
+        )
+        self.assertFalse(bad_cited.passed)
+        self.assertTrue(any(i.code == "unknown_cited_source_id_in_narrative" for i in bad_cited.issues))
+
+    def test_causal_negation_discipline_allows_honest_caveats_and_rejects_overclaims(self) -> None:
+        orch = CampaignOrchestrator(
+            self.repo,
+            inventory=self.inventory,
+            allow_offline_fallback=True,
+        )
+        out58 = orch.execute_case(self.scored["case_58"])
+        # Honest negated phrasing must pass
+        good_res = validate_narrative_against_fact_sheet(
+            rationale="Fund ad_131 ($120). Completed comparison ab-test_58 shows causal lift cannot be established and does not prove causal lift.",
+            cited_source_ids=("case_58", "ab-test_58"),
+            fact_sheet=out58.fact_sheet,
+        )
+        self.assertTrue(good_res.passed, good_res.issues)
+        # Positive unnegated causal claim must fail
+        overclaim_res = validate_narrative_against_fact_sheet(
+            rationale="Fund ad_131 ($120). Comparison ab-test_58 proves that video opening drove causal lift.",
+            cited_source_ids=("case_58", "ab-test_58"),
+            fact_sheet=out58.fact_sheet,
+        )
+        self.assertFalse(overclaim_res.passed)
+        self.assertTrue(any(i.code == "unsupported_causal_wording_in_narrative" for i in overclaim_res.issues))
 
 
 if __name__ == "__main__":

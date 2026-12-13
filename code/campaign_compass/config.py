@@ -6,13 +6,12 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+
+IMPLEMENTED_LIVE_PROVIDERS: tuple[str, ...] = ("openai",)
 
 SUPPORTED_PROVIDERS: dict[str, tuple[str, ...]] = {
     "openai": ("OPENAI_API_KEY",),
-    "anthropic": ("ANTHROPIC_API_KEY",),
-    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "openrouter": ("OPENROUTER_API_KEY",),
 }
 
 REQUIRED_DATASET_FILES: tuple[str, ...] = (
@@ -45,6 +44,14 @@ class CredentialsMissingError(ConfigurationError):
     """Raised when a model-backed run lacks required provider credentials."""
 
 
+def is_local_base_url(base_url: str | None) -> bool:
+    """Return True iff base_url points to a local loopback host (e.g. Ollama)."""
+    if not base_url:
+        return False
+    host = (urlsplit(base_url.strip()).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """Resolved runtime paths and non-secret model configuration."""
@@ -56,6 +63,22 @@ class AppConfig:
     config_file: Path | None
     provider: str
     model_name: str
+    base_url: str | None = None
+    vision_model_name: str | None = None
+
+    def effective_vision_model_name(self) -> str:
+        """Return explicit vision override or fall back cleanly to model_name."""
+        return (self.vision_model_name or self.model_name).strip()
+
+    def is_local_openai_compatible_endpoint(self) -> bool:
+        """Return True iff base_url targets localhost / loopback OpenAI-compatible server (e.g. Ollama)."""
+        return is_local_base_url(self.base_url)
+
+    def effective_transport_provider_label(self) -> str:
+        """Report honest provider identifier distinguishing local Ollama from cloud OpenAI."""
+        if self.provider.lower() == "openai" and self.is_local_openai_compatible_endpoint():
+            return "ollama_openai_compatible"
+        return self.provider
 
     def provider_env_vars(self) -> tuple[str, ...]:
         """Return environment variable names recognized for the active provider."""
@@ -71,10 +94,10 @@ class AppConfig:
     def require_credentials(self) -> None:
         """Fail closed if model credentials or model name are missing."""
         env_names = self.provider_env_vars()
-        if not env_names:
-            supported = ", ".join(sorted(SUPPORTED_PROVIDERS))
+        if not env_names or self.provider.lower() not in IMPLEMENTED_LIVE_PROVIDERS:
+            supported = ", ".join(IMPLEMENTED_LIVE_PROVIDERS)
             raise CredentialsMissingError(
-                f"Unsupported provider {self.provider!r}. Supported providers: {supported}."
+                f"Provider {self.provider!r} is not supported for live execution. Implemented live provider(s): {supported}."
             )
         if not self.model_name.strip():
             raise CredentialsMissingError(
@@ -110,7 +133,10 @@ class AppConfig:
             "output_csv": str(self.output_csv),
             "config_file": str(self.config_file) if self.config_file else None,
             "provider": self.provider,
+            "effective_transport_label": self.effective_transport_provider_label(),
             "model_name": self.model_name or None,
+            "vision_model_name": self.effective_vision_model_name() or None,
+            "base_url": self.base_url,
             "credentials_configured": self.has_credentials(),
             "recognized_env_vars": list(self.provider_env_vars()),
         }
@@ -154,6 +180,38 @@ def _resolve_config_path(raw_path: str, base_dir: Path) -> Path:
     return (base_dir / candidate).resolve()
 
 
+def load_dotenv_file(env_path: Path) -> bool:
+    """Load non-placeholder entries from a regular `.env` file via setdefault (shell takes priority)."""
+    if os.environ.get("CAMPAIGN_COMPASS_DISABLE_DOTENV", "").strip() == "1":
+        return False
+    if not env_path.exists() or env_path.is_symlink() or not env_path.is_file():
+        return False
+    try:
+        raw_text = env_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigurationError(f"Failed to read .env file {env_path}: {exc}") from exc
+
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        if not val or val.startswith("replace-with-"):
+            continue
+        os.environ.setdefault(key, val)
+    return True
+
+
 def load_config(
     *,
     repo_root: Path | None = None,
@@ -161,9 +219,12 @@ def load_config(
     input_csv: Path | None = None,
     output_csv: Path | None = None,
     config_file: Path | None = None,
+    load_dotenv: bool = True,
 ) -> AppConfig:
-    """Build AppConfig from defaults, optional non-secret JSON config, and env vars."""
+    """Build AppConfig from defaults, optional .env / JSON config, and env vars."""
     root = (repo_root or default_repo_root()).resolve()
+    if load_dotenv:
+        load_dotenv_file(root / ".env")
     file_values = _load_json_config(config_file.resolve()) if config_file else {}
 
     resolved_dataset = (
@@ -184,6 +245,10 @@ def load_config(
 
     provider = os.environ.get("CAMPAIGN_COMPASS_PROVIDER", file_values.get("provider", "openai")).strip()
     model_name = os.environ.get("CAMPAIGN_COMPASS_MODEL", file_values.get("model_name", "")).strip()
+    raw_vis = os.environ.get("CAMPAIGN_COMPASS_VISION_MODEL", file_values.get("vision_model_name", "")).strip()
+    vision_model_name = raw_vis if raw_vis and not raw_vis.startswith("replace-with-") else None
+    raw_base_url = os.environ.get("OPENAI_BASE_URL", file_values.get("base_url", "")).strip()
+    base_url = raw_base_url if raw_base_url and not raw_base_url.startswith("replace-with-") else None
 
     return AppConfig(
         repo_root=root,
@@ -193,4 +258,6 @@ def load_config(
         config_file=config_file.resolve() if config_file else None,
         provider=provider,
         model_name=model_name,
+        base_url=base_url,
+        vision_model_name=vision_model_name,
     )

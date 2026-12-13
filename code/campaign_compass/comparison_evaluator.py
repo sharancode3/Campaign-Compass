@@ -44,10 +44,36 @@ _CAUSAL_CLAIM_PATTERNS: tuple[re.Pattern[str], ...] = (
 _POSITIVE_POOLED_RE = re.compile(r"(?<!not\s)\bpooled\b", re.IGNORECASE)
 
 
+_CAUSAL_NEGATIONS: tuple[str, ...] = (
+    "do not attribute",
+    "cannot establish causal",
+    "does not establish causal",
+    "unable to establish causal",
+    "not establish causal",
+    "not attribute",
+    "cannot isolate",
+    "does not isolate",
+    "no single",
+    "not causal",
+    "descriptive association only",
+    "not a causal",
+    "cannot prove causal",
+    "does not prove causal",
+    "no causal lift",
+    "causal lift cannot",
+    "cannot claim causal",
+    "cannot infer causal",
+    "does not claim causal",
+    "does not demonstrate causal",
+    "cannot demonstrate causal",
+    "without establishing causal",
+)
+
+
 def _has_unnegated_causal_claim(text: str) -> bool:
     for sentence in re.split(r"[.!?\n]+", text):
         low = sentence.lower()
-        if any(neg in low for neg in ("do not attribute", "cannot establish causal", "not attribute", "cannot isolate", "no single", "not causal", "descriptive association only", "not a causal")):
+        if any(neg in low for neg in _CAUSAL_NEGATIONS):
             continue
         for pat in _CAUSAL_CLAIM_PATTERNS:
             if pat.search(sentence):

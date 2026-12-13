@@ -23,18 +23,14 @@ from pathlib import Path
 from typing import Any
 
 from campaign_compass import __version__
+from campaign_compass.config import is_local_base_url
 from campaign_compass.narrative import NARRATIVE_PROMPT_VERSION
+from campaign_compass.semantic_extractor import estimate_openai_cost_usd
 from campaign_compass.semantic_schemas import SCHEMA_VERSION
 from campaign_compass.vision_pipeline import VISION_PROMPT_VERSION, VISION_SCHEMA_VERSION
 from .independent_verifier import DatasetEvalSummary
 
-PROVIDER_ENV_KEYS: tuple[str, ...] = (
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "OPENROUTER_API_KEY",
-)
+PROVIDER_ENV_KEYS: tuple[str, ...] = ("OPENAI_API_KEY",)
 
 STRATUM_DESCRIPTIONS: dict[str, str] = {
     "ab_multi_delivery_pooling": "Two-arm comparisons with multiple delivery rows per arm requiring compatibility/disjointness audit",
@@ -222,6 +218,8 @@ def write_evaluation_markdown(
         f"| WARN Verdicts | {summary.warn_count} |",
         f"| File-Level Structural Errors | {len(summary.structural_errors)} |",
         "",
+        "> **Evaluator Scope Note:** A `PASS` verdict verifies structural CSV/JSON validity, case provenance and `as_of` cutoff discipline, eligibility and cap compliance, deterministic `Decimal` arithmetic/net-value reconciliation, A/B arm/pooling discipline, grounded creative/media references, and numeric fact-sheet consistency. When **Advisory Model Judge Status** is `disabled_unconfigured`, `PASS` does not represent a live LLM judge or human semantic optimality grade.",
+        "",
     ]
 
     if summary.structural_errors:
@@ -282,6 +280,28 @@ def write_evaluation_markdown(
     return report_path
 
 
+def _resolve_stage_cost(
+    explicit_cost: Any,
+    *,
+    provider_label: str,
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    base_url_env: str | None,
+) -> Decimal | None:
+    """Resolve stage USD cost cleanly once, never double-counting explicit and estimated costs."""
+    if explicit_cost is not None:
+        return Decimal(str(explicit_cost))
+    if provider_label in ("rule_fallback", "deterministic_fallback", "unconfigured", "offline"):
+        return None
+    if provider_label == "ollama_openai_compatible" or is_local_base_url(base_url_env):
+        return Decimal("0")
+    eff_cost, _ = estimate_openai_cost_usd(
+        model_name, input_tokens, output_tokens, base_url=base_url_env
+    )
+    return eff_cost
+
+
 def write_usage_report_markdown(
     *,
     report_path: Path,
@@ -330,6 +350,7 @@ def write_usage_report_markdown(
     total_output_tokens = 0
     total_live_api_calls = 0
     total_cost_usd = Decimal("0")
+    base_url_env = os.environ.get("OPENAI_BASE_URL", "").strip() or None
 
     for t in traces:
         for ec in t.get("error_codes") or []:
@@ -344,7 +365,14 @@ def write_usage_report_markdown(
             st = stage_stats[("semantic_extraction", prov, mod)]
             st["calls"] += 1
             is_live = prov not in ("rule_fallback", "deterministic_fallback", "unconfigured", "offline")
-            if is_live and not ext.get("cache_hit"):
+            ext_failed = (
+                not is_live
+                or "semantic_extraction_fallback_unparseable" in (t.get("fallback_reasons") or [])
+                or str(ext.get("cost_status") or "") == "unavailable"
+            )
+            if ext_failed:
+                st["fallback_count"] += 1
+            if is_live and not ext.get("cache_hit") and ext.get("input_tokens") is not None:
                 st["live_api_calls"] += 1
                 total_live_api_calls += 1
             if ext.get("cache_hit"):
@@ -356,29 +384,61 @@ def write_usage_report_markdown(
             st["output_tokens"] += out_tok
             total_input_tokens += in_tok
             total_output_tokens += out_tok
-            if ext.get("estimated_cost_usd") is not None:
-                c = Decimal(str(ext["estimated_cost_usd"]))
-                st["cost_usd"] += c
-                total_cost_usd += c
+            stage_cost = _resolve_stage_cost(
+                ext.get("estimated_cost_usd"),
+                provider_label=prov,
+                model_name=mod,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                base_url_env=base_url_env,
+            )
+            if stage_cost is not None:
+                st["cost_usd"] += stage_cost
+                total_cost_usd += stage_cost
 
         vis = t.get("vision_telemetry")
         if isinstance(vis, dict) and (
-            vis.get("capability_available") or int(vis.get("inspected_frames_count") or 0) > 0 or int(vis.get("prompt_tokens") or 0) > 0
+            int(vis.get("inspected_frames_count") or 0) > 0
+            or int(vis.get("prompt_tokens") or 0) > 0
+            or int(vis.get("cache_hits") or 0) > 0
+            or int(vis.get("cache_misses") or 0) > 0
+            or bool(vis.get("limitations"))
         ):
             mod = str(vis.get("model_id") or "unconfigured")
-            prov = "vision_api" if vis.get("capability_available") else "unconfigured"
+            raw_prov = str(vis.get("provider_label") or "").strip()
+            if raw_prov and raw_prov != "unconfigured":
+                prov = raw_prov
+            elif vis.get("capability_available"):
+                prov = "ollama_openai_compatible" if is_local_base_url(base_url_env) else "openai"
+            else:
+                prov = raw_prov or "unconfigured"
             st = stage_stats[("vision_inspection", prov, mod)]
             st["calls"] += 1
-            if vis.get("capability_available"):
-                st["live_api_calls"] += 1
-                total_live_api_calls += 1
+            cache_misses = int(vis.get("cache_misses") or 0)
+            if vis.get("capability_available") and cache_misses > 0:
+                st["live_api_calls"] += cache_misses
+                total_live_api_calls += cache_misses
+            if not vis.get("capability_available"):
+                st["fallback_count"] += 1
             st["cache_hits"] += int(vis.get("cache_hits") or 0)
+            st["retries"] += int(vis.get("retry_count") or 0)
             in_tok = int(vis.get("prompt_tokens") or 0)
             out_tok = int(vis.get("completion_tokens") or 0)
             st["input_tokens"] += in_tok
             st["output_tokens"] += out_tok
             total_input_tokens += in_tok
             total_output_tokens += out_tok
+            stage_cost = _resolve_stage_cost(
+                vis.get("estimated_cost_usd"),
+                provider_label=prov,
+                model_name=mod,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                base_url_env=base_url_env,
+            )
+            if stage_cost is not None:
+                st["cost_usd"] += stage_cost
+                total_cost_usd += stage_cost
 
         nar = t.get("narrative_telemetry")
         if isinstance(nar, dict):
@@ -401,10 +461,17 @@ def write_usage_report_markdown(
             st["output_tokens"] += out_tok
             total_input_tokens += in_tok
             total_output_tokens += out_tok
-            if nar.get("estimated_cost_usd") is not None:
-                c = Decimal(str(nar["estimated_cost_usd"]))
-                st["cost_usd"] += c
-                total_cost_usd += c
+            stage_cost = _resolve_stage_cost(
+                nar.get("estimated_cost_usd"),
+                provider_label=prov,
+                model_name=mod,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                base_url_env=base_url_env,
+            )
+            if stage_cost is not None:
+                st["cost_usd"] += stage_cost
+                total_cost_usd += stage_cost
 
     out_sha = sha256_file(output_csv) if output_csv.is_file() else "missing"
     in_sha = sha256_file(input_csv) if input_csv.is_file() else "missing"
@@ -453,7 +520,7 @@ def write_usage_report_markdown(
             "| --- | ---: |",
             f"| Total Requests Processed | {total_reqs} |",
             f"| Validator Pass Count | {validator_pass_rows} |",
-            f"| Fallback / Degraded Narrative Rows | {fallback_rows} |",
+            f"| Fallback / Degraded Rows (Any Stage) | {fallback_rows} |",
             f"| Live External LLM API Calls | {total_live_api_calls} |",
             f"| Total Input Tokens | {total_input_tokens} |",
             f"| Total Output Tokens | {total_output_tokens} |",

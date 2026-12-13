@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from campaign_compass import __version__
@@ -18,7 +21,11 @@ from campaign_compass.narrative import ExtractionAdapterAsNarrativeTransport
 from campaign_compass.orchestrator import run_selected_cases
 from campaign_compass.recovery import generate_and_validate_recovery_output
 from campaign_compass.repository import DataIntegrityError
-from campaign_compass.semantic_extractor import OpenAIJsonTransport
+from campaign_compass.semantic_extractor import (
+    FatalProviderError,
+    OpenAIJsonTransport,
+    verify_openai_model_json_compatibility,
+)
 from campaign_compass.vision_pipeline import OpenAIVisionTransport
 from campaign_compass.writer import OUTPUT_CSV_HEADER
 
@@ -82,6 +89,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional JSONL path for sanitized per-case trace telemetry.",
     )
     parser.add_argument(
+        "--usage-report",
+        type=Path,
+        default=None,
+        help="Optional Markdown path to write usage_report.md directly from this run's traces.",
+    )
+    parser.add_argument(
+        "--check-model",
+        action="store_true",
+        help="Verify configured OpenAI model availability and JSON-mode compatibility with a tiny live probe.",
+    )
+    parser.add_argument(
         "--allow-offline-fallback",
         action="store_true",
         help="Allow graceful deterministic fallback when model API credentials are unconfigured.",
@@ -131,6 +149,15 @@ def main(argv: list[str] | None = None) -> int:
         if missing or not header_matches:
             return 2
         return 0
+
+    if args.check_model:
+        try:
+            probe = verify_openai_model_json_compatibility(config)
+        except (CredentialsMissingError, FatalProviderError) as exc:
+            print(f"Model check failed: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(probe, indent=2))
+        return 0 if probe.get("json_mode_verified") else 2
 
     if args.audit_data:
         try:
@@ -199,9 +226,9 @@ def main(argv: list[str] | None = None) -> int:
         except CredentialsMissingError as exc:
             print(f"Fail-closed: {exc}", file=sys.stderr)
             return 2
-        ext_tr = OpenAIJsonTransport(config) if config.provider.lower() == "openai" else None
-        nar_tr = ExtractionAdapterAsNarrativeTransport(ext_tr) if ext_tr is not None else None
-        vis_tr = OpenAIVisionTransport(model_id=config.model_name or "gpt-4.1-mini") if config.provider.lower() == "openai" else None
+        ext_tr = OpenAIJsonTransport(config)
+        nar_tr = ExtractionAdapterAsNarrativeTransport(ext_tr)
+        vis_tr = OpenAIVisionTransport(model_id=config.effective_vision_model_name(), base_url=config.base_url)
     else:
         if not args.allow_offline_fallback:
             try:
@@ -213,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         nar_tr = None
         vis_tr = None
 
+    started_dt = datetime.now(timezone.utc)
+    t0_mono = time.perf_counter()
     outputs, written_trace = run_selected_cases(
         dataset_dir=config.dataset_dir,
         input_csv=config.input_csv,
@@ -223,17 +252,69 @@ def main(argv: list[str] | None = None) -> int:
         narrative_transport=nar_tr,
         vision_transport=vis_tr,
         allow_offline_fallback=args.allow_offline_fallback,
+        progress=True,
     )
+    elapsed_sec = round(time.perf_counter() - t0_mono, 3)
+    finished_dt = datetime.now(timezone.utc)
+
+    usage_report_written: str | None = None
+    if args.usage_report is not None and written_trace is not None:
+        from evaluation.report_builder import write_usage_report_markdown
+
+        try:
+            commit_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=config.repo_root, text=True, stderr=subprocess.DEVNULL
+            ).strip()
+        except Exception:
+            commit_sha = "unknown"
+        if config.is_local_openai_compatible_endpoint():
+            vis_model = config.effective_vision_model_name()
+            model_desc = (
+                f"text model {config.model_name!r} and vision model {vis_model!r}"
+                if vis_model != config.model_name
+                else f"model {config.model_name!r}"
+            )
+            pricing_note = (
+                f"Executed locally via {config.effective_transport_provider_label()} endpoint "
+                f"({config.base_url}) with {model_desc}; $0.0000 cloud API billing."
+            )
+        elif config.has_credentials():
+            pricing_note = (
+                f"Executed via {config.provider} model {config.model_name!r}; "
+                "USD estimate uses published non-cached token rates where configured."
+            )
+        else:
+            pricing_note = (
+                "No live provider credentials configured; executed deterministic offline fallback ($0.0000 spend)."
+            )
+        write_usage_report_markdown(
+            report_path=args.usage_report,
+            run_command="python " + " ".join(sys.argv),
+            code_commit=commit_sha,
+            dataset_dir=config.dataset_dir,
+            input_csv=config.input_csv,
+            output_csv=out_csv,
+            trace_jsonl=written_trace,
+            started_at_utc=started_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            finished_at_utc=finished_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            elapsed_seconds=elapsed_sec,
+            pricing_note=pricing_note,
+        )
+        usage_report_written = str(args.usage_report)
+
     passed_count = sum(1 for o in outputs if o.evaluation.passed)
     fallback_count = sum(1 for o in outputs if o.trace.fallback_applied)
     payload = {
         "stage": "stage-08-bounded-orchestration",
         "output_csv": str(out_csv),
         "trace_jsonl": str(written_trace) if written_trace else None,
+        "usage_report_md": usage_report_written,
         "cases_run": len(outputs),
         "passed": passed_count,
         "failed": len(outputs) - passed_count,
         "fallback_cases": fallback_count,
+        "elapsed_seconds": elapsed_sec,
+        "provider_label": config.effective_transport_provider_label(),
         "credentials_configured": config.has_credentials(),
     }
     print(json.dumps(payload, indent=2))

@@ -45,7 +45,7 @@ ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 
 _INLINE_ID_RE = re.compile(
-    r"\b(?:case|ad|scope|delivery|outcome-report|secondary-report|ad-limit|ab-test|video-segment)_[A-Za-z0-9_-]+\b"
+    r"\b(?:case|ad|scope|delivery|outcome-report|secondary-report|ad-limit|ab-test|video-segment)_(?=[^_\s]*\d)[A-Za-z0-9_-]+\b"
 )
 _DOLLAR_RE = re.compile(r"\$(\d+(?:\.\d+)?)")
 _MEDIA_PATH_RE = re.compile(r"media/[A-Za-z0-9_./-]+")
@@ -296,10 +296,36 @@ def _resolve_raw_ad_limit(
     return "ambiguous", None
 
 
+_CAUSAL_NEGATIONS: tuple[str, ...] = (
+    "do not attribute",
+    "cannot establish causal",
+    "does not establish causal",
+    "unable to establish causal",
+    "not establish causal",
+    "not attribute",
+    "cannot isolate",
+    "does not isolate",
+    "no single",
+    "not causal",
+    "descriptive association only",
+    "not a causal",
+    "cannot prove causal",
+    "does not prove causal",
+    "no causal lift",
+    "causal lift cannot",
+    "cannot claim causal",
+    "cannot infer causal",
+    "does not claim causal",
+    "does not demonstrate causal",
+    "cannot demonstrate causal",
+    "without establishing causal",
+)
+
+
 def _has_unnegated_causal_claim(text: str) -> bool:
     for sentence in re.split(r"[.!?\n]+", text):
         low = sentence.lower()
-        if any(neg in low for neg in ("do not attribute", "cannot establish causal", "not attribute", "cannot isolate", "no single", "not causal", "descriptive association only")):
+        if any(neg in low for neg in _CAUSAL_NEGATIONS):
             continue
         if any(pat.search(sentence) for pat in _CAUSAL_CLAIM_PATS):
             return True

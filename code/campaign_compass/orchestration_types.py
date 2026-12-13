@@ -101,6 +101,7 @@ class NarrativeTelemetry:
     cost_status: str = "unavailable"
     fallback_used: bool = False
     error_code: str | None = None
+    error_detail: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,9 @@ class VisionTelemetryRecord:
     prompt_tokens: int
     completion_tokens: int
     limitations: tuple[str, ...] = ()
+    provider_label: str = "unconfigured"
+    estimated_cost_usd: Decimal | None = None
+    retry_count: int = 0
 
 
 @dataclass(frozen=True)

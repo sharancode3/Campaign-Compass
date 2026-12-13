@@ -496,19 +496,24 @@ def build_decision_spec(
     # Extract approved per-(scope, ad) contribution terms from resolved limits or validated extraction
     ad_contribution_terms: dict[tuple[str, str], ProseSignedTerm] = {}
     if extraction is not None:
-        for ct in extraction.signed_contribution_terms:
-            if ct.per_ad_amount_usd is not None and ct.approval_state == ApprovalState.APPROVED_CURRENT:
+        for ct in extraction.signed_contributions:
+            if ct.currency.upper() == "USD" and ct.approval_state == ApprovalState.APPROVED_CURRENT:
                 if ct.reported_on and ct.reported_on > req.as_of:
                     continue
-                for scope_id, lim_res in resolved.limit_resolutions.items():
-                    if scope_id[1] == ct.ad_id and lim_res.chosen_limit and lim_res.chosen_limit.limit_id == ct.source_id:
-                        ad_contribution_terms[scope_id] = ProseSignedTerm(
+                for scope_key, lim_res in resolved.limit_resolutions.items():
+                    if (
+                        scope_key[1] == ct.ad_id
+                        and lim_res.chosen_limit
+                        and lim_res.chosen_limit.limit_id == ct.source_id
+                        and lim_res.approval_state == ApprovalState.APPROVED_CURRENT
+                    ):
+                        ad_contribution_terms[scope_key] = ProseSignedTerm(
                             ad_id=ct.ad_id,
-                            contribution_usd=ct.per_ad_amount_usd,
-                            published_on=ct.reported_on,
-                            effective_on=ct.effective_on,
+                            contribution_usd=ct.amount_per_outcome,
+                            published_on=ct.reported_on or lim_res.chosen_limit.reported_on,
+                            effective_on=ct.effective_on or lim_res.chosen_limit.effective_on,
                             source_id=ct.source_id,
-                            quote=ct.quote,
+                            quote=ct.citation.quote,
                         )
                         source_ids.append(ct.source_id)
 
